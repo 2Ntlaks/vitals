@@ -1,0 +1,30 @@
+namespace vitals.tests
+
+test "copy cancels confirmation and the message covers the close target" {
+    let m = vitals.meter.Meter.new()
+    m.apps.push(vitals.scan.App { exe: "editor" })
+    let l = vitals.view.Look { picked: .Some("editor"), can_close: true, armed: true }
+    assert vitals.view.hit(m, l, 740.0, 568.0) is .Close
+    l.begin_copy()
+    assert !l.armed
+    assert vitals.view.hit(m, l, 740.0, 568.0) is .Nothing
+    l.clean = false
+    for message in ["Picture copied. Paste it anywhere.", "Could not copy. Please try again."] {
+        l.note = message.clone()
+        assert vitals.view.hit(m, l, 740.0, 568.0) is .Nothing
+        assert vitals.view.hit(m, l, 665.0, 551.0) is .Nothing
+    }
+    l.note = ""
+    assert vitals.view.hit(m, l, 740.0, 568.0) is .Close
+    assert !l.armed
+}
+
+test "close cannot be clicked behind the Windows explanation or after the selection disappears" {
+    let m = vitals.meter.Meter.new()
+    m.apps.push(vitals.scan.App { exe: "editor" })
+    let l = vitals.view.Look { picked: .Some("editor"), can_close: true, hover: .Rest }
+    assert vitals.view.hit(m, l, 740.0, 568.0) is .Nothing
+    l.hover = .Nothing
+    m.apps.clear()
+    assert vitals.view.hit(m, l, 740.0, 568.0) is .Nothing
+}

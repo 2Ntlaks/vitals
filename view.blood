@@ -123,7 +123,7 @@ pub fn hit(m: vitals.meter.Meter, l: Look, x: f32, y: f32) -> Spot {
         }
         if y >= top { return .Rest }
     }
-    if x >= LIST_X && x < LIST_X + LIST_W && y >= PANEL_Y + 56.0 && y < PANEL_Y + 92.0 && l.can_close { return .Close }
+    if x >= LIST_X && x < LIST_X + LIST_W && y >= PANEL_Y + 56.0 && y < PANEL_Y + 92.0 && close_visible(m, l) { return .Close }
     if x >= CHART_X && x <= CHART_X + CHART_W && y >= CHART_Y && y <= CHART_Y + CHART_H {
         let back = (std.num.max(CHART_X + CHART_W - 5.0 - x, 0.0) / (CHART_W - 10.0) * (vitals.meter.KEEP - 1).to_f32() + 0.5).to_u64()
         if back < m.history.len() { return .Chart(m.history.len() - 1 - back) }
@@ -341,6 +341,18 @@ priv fn list(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vi
     }
 }
 
+/// Hit testing and painting must agree even while a message covers the selection.
+pub fn close_visible(m: vitals.meter.Meter, l: Look) -> bool {
+    l.can_close && !l.mini && !l.clean && l.note.is_empty() && !(l.hover is .Rest) && find(m, l).is_some()
+}
+
+pub fn Look.begin_copy(mut l: Look) {
+    l.armed = false
+    l.clean = true
+    l.hover = .Nothing
+    l.note = ""
+}
+
 priv fn panel(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vitals.win.Gdip } {
     k.line(LIST_X, PANEL_Y - 7.0, LIST_X + LIST_W, PANEL_Y - 7.0, 1.0, l.c.rule)
     if !l.note.is_empty() {
@@ -363,7 +375,8 @@ priv fn panel(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { v
     let after = vitals.story.percent(m.used - std.num.min(m.used, a.memory), m.total)
     k.text(shown_name(m, l, at), LIST_X, PANEL_Y + 2.0, LIST_W, 15.0, .Strong, l.c.ink, .Left)
     k.text("Without it: memory ${vitals.story.percent(m.used, m.total)}% to ${after}%", LIST_X, PANEL_Y + 24.0, LIST_W, 14.0, .Regular, l.c.ink, .Left)
-    if l.can_close {
+    if l.clean { return }
+    if close_visible(m, l) {
         let lit = l.hover is .Close
         let fill = if l.armed { l.c.blood } else if lit { l.c.soft } else { l.c.ink }
         k.fill(LIST_X, PANEL_Y + 56.0, LIST_W, 36.0, 6.0, 6.0, fill)
