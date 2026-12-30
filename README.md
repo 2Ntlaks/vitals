@@ -81,6 +81,7 @@ Blood is pre-alpha and changes between versions, so other releases may need smal
 | Do this | To |
 |---|---|
 | Click an app, or press <kbd>Up</kbd> / <kbd>Down</kbd> | See what closing it would free |
+| Confirm **Close this app** | See the measured memory change and space available two seconds after the app exits. Other apps can affect the result. Vitals waits up to 30 seconds for confirmation. |
 | Point at the chart | Rewind |
 | Point at the yellow layer | See what is in it |
 | Drag the top bar | Move the window |
