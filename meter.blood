@@ -21,7 +21,6 @@ pub struct Meter {
     pub up: u64 = 0
     pub power: vitals.win.Power = vitals.win.Power {}
     pub uptime: u64 = 0
-    pub started: u64 = 0
     pub mine: u64 = 0
     pub squeezed: u64 = 0
     pub mine_cpu: f32 = 0.0
@@ -41,7 +40,7 @@ pub struct Meter {
     priv last_up: u64 = 0
     priv last_ns: u64 = 0
     priv titles: Map<str, str> = Map.new()
-    priv first_memory: Map<str, u64> = Map.new()
+    priv trends: Map<str, vitals.growth.Trend> = Map.new()
 }
 
 pub fn Meter.new() -> Meter { Meter {} }
@@ -52,7 +51,6 @@ pub fn Meter.sample(mut m: Meter, front: u64) needs { vitals.win.Sys } {
     let gap = if m.last_ns == 0 { 0.0 } else { (now - m.last_ns).to_f64() / 1000000000.0 }
     m.last_ns = now
     m.uptime = vitals.win.Sys.uptime()
-    if m.started == 0 { m.started = m.uptime }
 
     let mem = vitals.win.MemStatus {}
     if vitals.win.Sys.memory(mut mem) != 0 {
@@ -126,15 +124,16 @@ priv fn Meter.read_apps(mut m: Meter, gap: f64, front: u64) needs { vitals.win.S
     for p in procs { m.last_busy.insert(p.key(), p.busy) }
     let me = vitals.win.Sys.my_pid().to_u64()
     for p in procs { if p.pid == me { m.mine = p.memory } }
+    let prior = std.mem.take(mut m.trends)
     for i in 0..apps.len() {
-        let first = match m.first_memory.lookup(apps[i].exe) {
-            .Some(b) => b
-            .None => {
-                m.first_memory.insert(apps[i].exe.clone(), apps[i].memory)
-                apps[i].memory
-            }
+        let bytes = apps[i].memory
+        let trend = vitals.growth.start(bytes, m.uptime)
+        if apps[i].continued && prior.lookup(apps[i].exe) is .Some(old) {
+            trend = old
+            trend.observe(bytes, m.uptime)
         }
-        apps[i].grown = apps[i].memory.to_i64() - first.to_i64()
+        apps[i].grown = bytes.to_i64() - trend.first.to_i64()
+        m.trends.insert(apps[i].exe.clone(), trend)
         if i < 12 || apps[i].cpu > 1.0 {
             apps[i].title = m.title_of(apps[i].exe, apps[i].pids[0])
         } else {
@@ -225,7 +224,7 @@ priv fn Meter.remember(mut m: Meter) {
 }
 
 pub fn Meter.facts(m: Meter) -> vitals.story.Facts {
-    let f = vitals.story.Facts { cpu: m.cpu, total: m.total, used: m.used, minutes: (m.uptime - m.started) / 60000 }
+    let f = vitals.story.Facts { cpu: m.cpu, total: m.total, used: m.used }
     // A single one-second spike should not change the headline: average the last five readings.
     let n = std.num.min(m.history.len(), 5)
     if n > 0 {
@@ -250,9 +249,8 @@ pub fn Meter.facts(m: Meter) -> vitals.story.Facts {
         }
     }
     for a in m.apps {
-        if a.grown > f.grown {
-            f.grown = a.grown
-            f.grown_name = a.title.clone()
+        if m.trends.lookup(a.exe) is .Some(t) {
+            f.consider_growth(a.title, t, a.memory)
         }
     }
     if m.power.ac == 0 && m.power.percent <= 100 { f.battery = .Some(m.power.percent.to_u64()) }

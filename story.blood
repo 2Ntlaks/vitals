@@ -13,7 +13,7 @@ pub struct Facts {
     pub busy_name: str = ""
     pub busy_cpu: f32 = 0.0
     pub grown_name: str = ""
-    pub grown: i64 = 0
+    pub grown: u64 = 0
     pub minutes: u64 = 0
     pub quiet_name: str = ""
     pub quiet_memory: u64 = 0
@@ -22,6 +22,19 @@ pub struct Facts {
 }
 
 pub struct Verdict { pub head: str, pub detail: str, pub alarm: bool = false }
+
+/// Prefer a longer-running concern over a bigger but recent increase.
+pub fn Facts.consider_growth(mut f: Facts, name: str, trend: vitals.growth.Trend, bytes: u64) {
+    let rise = trend.rise(bytes)
+    if rise == 0 { return }
+    let leak = vitals.growth.possible_leak(trend.minutes, rise)
+    let current = vitals.growth.possible_leak(f.minutes, f.grown)
+    if (leak && !current) || (leak == current && rise > f.grown) {
+        f.grown = rise
+        f.grown_name = name.clone()
+        f.minutes = trend.minutes
+    }
+}
 
 pub fn verdict(f: Facts) -> Verdict {
     let mem = percent(f.used, f.total)
@@ -38,10 +51,12 @@ pub fn verdict(f: Facts) -> Verdict {
     if f.battery is .Some(left) && left <= 20 {
         return Verdict { head: "Battery is down to ${left}%.", detail: "Plug in soon. ${f.busy_name} is using the processor most right now.", alarm: true }
     }
-    if f.grown >= 500 * 1048576 && f.minutes >= 1 {
+    if f.minutes >= 3 && f.grown > 0 {
+        let leak = vitals.growth.possible_leak(f.minutes, f.grown)
+        let help = if leak { "Check whether the app is still busy." } else { "It has risen each minute." }
         return Verdict {
-            head: "${f.grown_name} keeps growing."
-            detail: "It has taken ${size(f.grown.to_u64())} more memory in ${f.minutes} min. Closing and reopening it usually frees that."
+            head: if leak { "${f.grown_name} may have a memory leak." } else { "${f.grown_name} keeps growing." }
+            detail: "Memory use rose by ${size(f.grown)} over ${f.minutes} min. $help"
         }
     }
     if mem >= 75 { return Verdict { head: "Memory is getting tight.", detail: holds } }
