@@ -9,10 +9,7 @@
 A tiny Windows system monitor that pours your memory into a blood vial.<br>
 Written entirely in [Blood](https://github.com/anomalyco/blood).
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png">
-  <img src="docs/light.png" width="860" alt="Vitals: a headline about memory, a five-minute chart, a vial with one layer per app, and a list of apps">
-</picture>
+<img src="docs/demo.gif" width="860" alt="Vitals in use: pointing at layers of the vial, clicking an app to see what closing it would free, switching to dark mode, and shrinking to the mini strip">
 
 </div>
 
@@ -34,6 +31,14 @@ Task Manager gives you numbers. Vitals gives you a sentence: what is going on, w
 It also shows processor cores, graphics, disk space, internet speed, battery and uptime, in a light or dark theme that follows Windows.
 
 <div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png">
+  <img src="docs/light.png" width="860" alt="Vitals: a headline about memory, a five-minute chart, a vial with one layer per app, and a list of apps">
+</picture>
+
+<br>
+
 <img src="docs/mini.png" width="300" alt="Mini mode: processor, memory and graphics figures above the vial lying on its side">
 </div>
 
