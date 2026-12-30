@@ -4,6 +4,8 @@
 
 # Vitals
 
+[![BloodPkg](https://bloodpkg.org/badge/2ntlaks/vitals.svg)](https://bloodpkg.org/pkg/2ntlaks/vitals/)
+
 **See what your PC is doing, in plain words.**
 
 A tiny Windows system monitor that pours your memory into a blood vial.<br>
