@@ -2,7 +2,7 @@
 /// `ffi` lists every Windows function the app may call. There is no C code.
 Package {
     name: "vitals"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "vitals.main"
     windows: Windows { icon: "vitals.ico", product: "Vitals", description: "Vitals" }
     ffi: .Some { value: Ffi {

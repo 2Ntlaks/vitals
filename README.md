@@ -48,7 +48,7 @@ A monitor should not be the thing slowing you down.
 
 | | Measured |
 |---|---|
-| Program size | 267 KB, one file, nothing to install |
+| Program size | Under 300 KB, one file, nothing to install |
 | Processor use | about 0.13% of the machine |
 | Memory (private) | about 15 MB |
 
