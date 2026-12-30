@@ -215,20 +215,34 @@ priv fn processor(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs
     let _ = m
 }
 
+pub struct Caption { pub summary: str, pub processor: str, pub memory: str }
+
+/// Keep the figures first so long names can be shortened by the drawing kit.
+pub fn rewind(h: vitals.meter.Moment, seconds: u64, hide: bool) -> Caption {
+    let change = if h.change >= 1048576 { " (+${vitals.story.size(h.change.to_u64())})" }
+        else if h.change <= -1048576 { " (-${vitals.story.size((0 - h.change).to_u64())})" } else { "" }
+    let summary = "${vitals.story.ago(seconds)}    Processor ${vitals.story.whole(h.cpu)}%    Memory ${vitals.story.whole(h.memory)}%$change"
+    let processor = if hide || h.busiest.is_empty() { "" } else { "Most CPU ${vitals.story.whole(h.busiest_cpu)}% · ${h.busiest}" }
+    let memory = if hide || h.change < 1048576 || h.increase < 1048576 { "" } else { "Largest rise +${vitals.story.size(h.increase)} · ${h.biggest}" }
+    Caption { summary, processor, memory }
+}
+
 /// Drawn like heart-monitor paper: ink is the processor, red is memory.
 priv fn chart(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vitals.win.Gdip } {
-    let caption = "Last 5 minutes. Point at the chart to see what was running."
     let at: Option<u64> = .None
     if l.hover is .Chart(i) && i < m.history.len() {
         let h = m.history[i]
-        let when = vitals.story.ago(m.history.len() - 1 - i)
-        let who = if l.hide { "" } else { m.names[h.busiest.to_u64()].clone() }
-        caption = if who.is_empty() { "$when: processor ${vitals.story.whole(h.cpu)}%" } else {
-            "$when: processor ${vitals.story.whole(h.cpu)}%, mostly $who (${vitals.story.whole(h.busiest_cpu)}%)"
+        let caption = rewind(h, (m.uptime - h.at) / 1000, l.hide)
+        k.text(caption.summary, CHART_X, 234.0, CHART_W, 14.0, .Regular, l.c.ink, .Left)
+        let split = if caption.memory.is_empty() { CHART_W } else { 196.0 }
+        k.text(caption.processor, CHART_X, 255.0, split - 8.0, 13.0, .Regular, l.c.soft, .Left)
+        if !caption.memory.is_empty() {
+            k.text(caption.memory, CHART_X + split, 255.0, CHART_W - split, 13.0, .Regular, l.c.blood, .Left)
         }
         at = .Some(i)
+    } else {
+        k.text("Last 5 minutes. Point at the chart to see what changed.", CHART_X, 254.0, CHART_W, 14.0, .Regular, l.c.soft, .Left)
     }
-    k.text(caption, CHART_X, 254.0, CHART_W, 14.0, .Regular, if at.is_some() { l.c.ink } else { l.c.soft }, .Left)
     k.fill(CHART_X, CHART_Y, CHART_W, CHART_H, 4.0, 4.0, l.c.glass)
     for i in 1..30u64 {
         let x = CHART_X + CHART_W * i.to_f32() / 30.0

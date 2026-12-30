@@ -1,0 +1,71 @@
+namespace vitals.tests
+
+fn sample_app(name: str, mb: u64, cpu: f32) -> vitals.scan.App {
+    vitals.scan.App { exe: name.clone(), title: name.clone(), memory: mb * 1048576, cpu }
+}
+
+test "rewind separates the busiest app, the largest app and the largest rise" {
+    let m = vitals.meter.Meter.new()
+    m.total = 2000 * 1048576
+    m.used = 1000 * 1048576
+    m.uptime = 1000
+    m.apps = [sample_app("Largest", 700, 1.0), sample_app("Editor", 100, 0.0), sample_app("Player", 50, 10.0)]
+    m.remember()
+    assert m.history[0].change == 0 && m.history[0].increase == 0
+    m.uptime = 2000
+    m.used = 1500 * 1048576
+    m.apps = [sample_app("Editor", 500, 10.0), sample_app("Largest", 700, 1.0), sample_app("Player", 120, 25.0)]
+    m.remember()
+    m.apps.clear()
+    let caption = vitals.view.rewind(m.history[1], 120, false)
+    assert caption.summary.contains("2 min")
+    assert caption.summary.contains("75% (+500 MB)")
+    assert caption.processor.contains("Player")
+    assert caption.memory.contains("+400 MB") && caption.memory.contains("Editor")
+    let hidden = vitals.view.rewind(m.history[1], 120, true)
+    assert hidden.summary == caption.summary
+    assert hidden.processor.is_empty() && hidden.memory.is_empty()
+}
+
+test "rewind includes new apps and leaves falling and unexplained readings unattributed" {
+    let m = vitals.meter.Meter.new()
+    m.total = 2000 * 1048576
+    m.used = 1000 * 1048576
+    m.apps = [sample_app("Editor", 600, 0.0)]
+    m.remember()
+    m.uptime = 1000
+    m.apps.push(sample_app("New", 300, 0.0))
+    m.used += 200 * 1048576
+    m.remember()
+    assert m.history[1].biggest == "New"
+    assert m.history[1].increase == 300 * 1048576
+    m.uptime = 2000
+    m.used -= 200 * 1048576
+    m.apps[0].memory += 30 * 1048576
+    m.remember()
+    let down = vitals.view.rewind(m.history[2], 1, false)
+    assert down.summary.contains("(-200 MB)") && down.memory.is_empty()
+    m.uptime = 3000
+    m.used += 50 * 1048576
+    m.remember()
+    assert m.history[3].increase == 0
+}
+
+test "rewind skips a gap and keeps only five minutes of readings" {
+    let m = vitals.meter.Meter.new()
+    m.total = 4096 * 1048576
+    m.used = 1000 * 1048576
+    m.apps = [sample_app("Gone", 100, 10.0)]
+    m.remember()
+    m.uptime = 12000
+    m.used += 500 * 1048576
+    m.apps = [sample_app("New", 500, 10.0)]
+    m.remember()
+    assert m.history[1].change == 0 && m.history[1].increase == 0
+    for _ in 1..vitals.meter.KEEP {
+        m.uptime += 1000
+        m.remember()
+    }
+    assert m.history.len() == vitals.meter.KEEP && m.history[0].at == 12000
+    assert m.history[0].busiest == "New"
+}

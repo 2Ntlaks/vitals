@@ -3,14 +3,25 @@ namespace vitals.meter
 
 pub const KEEP: u64 = 300
 
-@derive(Copy)
-pub struct Moment { pub cpu: f32, pub memory: f32, pub busiest: u32, pub busiest_cpu: f32 }
+/// Keep the two labels with the reading so closed apps stay identifiable for
+/// five minutes and their history labels expire along with the reading.
+pub struct Moment {
+    pub cpu: f32
+    pub memory: f32
+    pub busiest: str
+    pub busiest_cpu: f32
+    pub at: u64
+    pub used: u64
+    pub change: i64 = 0
+    pub biggest: str = ""
+    pub increase: u64 = 0
+}
 
 pub struct Meter {
     pub apps: Vec<vitals.scan.App> = []
     pub system: Vec<vitals.scan.App> = []
     pub history: Vec<Moment> = []
-    pub names: Vec<str> = []
+    priv previous: Map<str, u64> = Map.new()
     pub cores: Vec<f32> = []
     pub cpu: f32 = 0.0
     pub total: u64 = 0
@@ -209,18 +220,37 @@ pub fn Meter.busiest(m: Meter) -> (str, f32) {
     (move name, top)
 }
 
-priv fn Meter.remember(mut m: Meter) {
+pub fn Meter.remember(mut m: Meter) {
     let (name, top) = m.busiest()
-    let id = m.names.len()
-    for i in 0..m.names.len() { if m.names[i] == name { id = i } }
-    if id == m.names.len() { m.names.push(name) }
-    if m.history.len() >= KEEP { let _ = m.history.try_remove(0) }
-    m.history.push(Moment {
+    let h = Moment {
         cpu: m.cpu
         memory: (m.used.to_f64() * 100.0 / std.num.max(m.total, 1).to_f64()).to_f32()
-        busiest: id.to_u32()
+        busiest: name
         busiest_cpu: top
-    })
+        at: m.uptime
+        used: m.used
+    }
+    if !m.history.is_empty() {
+        let last = m.history[m.history.len() - 1]
+        if h.at > last.at && h.at - last.at <= 2000 && m.total > 0 && last.used > 0 {
+            h.change = h.used.to_i64() - last.used.to_i64()
+        }
+    }
+    // Private working sets and system memory are different measures. Show
+    // the largest app increase alongside a rise, without equating the two.
+    if h.change > 0 && m.previous.len() > 0 {
+        for a in m.apps {
+            let prior = m.previous.lookup(a.exe) ?? 0
+            if a.memory > prior && a.memory - prior > h.increase {
+                h.increase = a.memory - prior
+                h.biggest = a.title.clone()
+            }
+        }
+    }
+    m.previous.clear()
+    for a in m.apps { m.previous.insert(a.exe.clone(), a.memory) }
+    if m.history.len() >= KEEP { let _ = m.history.try_remove(0) }
+    m.history.push(move h)
 }
 
 pub fn Meter.facts(m: Meter) -> vitals.story.Facts {

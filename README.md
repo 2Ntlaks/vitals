@@ -21,7 +21,7 @@ Task Manager gives you numbers. Vitals gives you a sentence: what is going on, w
 |---|---|
 | **Plain-English headline** | "Memory is getting tight", followed by the app responsible and what you would gain without it. |
 | **The vial** | The whole tube is your memory. Every red layer is an app, yellow is Windows and everything else, and the empty top is free. |
-| **Rewind** | Point at the chart to see which app was busiest at any second of the last five minutes. |
+| **Rewind** | Point at the chart to see processor and memory use, the busiest app and the change in memory since the preceding reading. When memory rises, Vitals shows which app grew most at the same time. |
 | **Quiet apps** | Finds apps that hold memory without doing anything, and suggests the largest one to close. |
 | **Try before you close** | Click an app to see where memory would land without it. Closing takes two clicks and works like the app's own X button, so it can still ask you to save. |
 | **Growth** | "up 320 MB" compares an app with its first reading. The headline calls out growth after three consecutive rises of at least 32 MB per minute. Ten such rises totalling at least 500 MB flag a possible leak. Normal work can cause this too. |
