@@ -55,6 +55,7 @@ priv fn run() -> u8 needs { vitals.win.Sys, vitals.win.Desk, vitals.win.Gdip } {
                     let spot = vitals.view.hit(meter, look, x, y)
                     if spot != look.hover {
                         look.hover = spot
+                        if spot is .Rest { look.armed = false }
                         dirty = true
                     }
                 }
@@ -305,9 +306,7 @@ priv fn set_mini(mut s: Stage, mut look: vitals.view.Look, on: bool) needs { vit
 
 /// Puts a picture of the page, without its buttons, on the clipboard.
 priv fn copy_picture(s: Stage, mut kit: vitals.paint.Kit, meter: vitals.meter.Meter, mut look: vitals.view.Look) -> bool needs { vitals.win.Desk, vitals.win.Gdip } {
-    look.clean = true
-    look.hover = .Nothing
-    look.note = ""
+    look.begin_copy()
     vitals.view.draw(mut kit, meter, look)
     look.clean = false
     let dc = vitals.win.Desk.memory_dc(s.screen)
