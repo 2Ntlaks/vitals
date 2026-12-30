@@ -55,7 +55,7 @@ pub fn verdict(f: Facts) -> Verdict {
         let leak = vitals.growth.possible_leak(f.minutes, f.grown)
         let help = if leak { "Check whether the app is still busy." } else { "It has risen each minute." }
         return Verdict {
-            head: if leak { "Possible memory leak in ${f.grown_name}." } else { "${f.grown_name} keeps growing." }
+            head: if leak { "${f.grown_name} may have a memory leak." } else { "${f.grown_name} keeps growing." }
             detail: "Memory use rose by ${size(f.grown)} over ${f.minutes} min. $help"
         }
     }

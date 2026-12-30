@@ -40,7 +40,9 @@ test "possible leak needs both duration and size and gives way to full memory" {
     let f = vitals.story.Facts {}
     f.consider_growth("Editor", rising(10, 50), 600 * MIB)
     f.consider_growth("Browser", rising(3, 200), 700 * MIB)
-    assert vitals.story.verdict(f).head == "Possible memory leak in Editor."
+    assert vitals.story.verdict(f).head == "Editor may have a memory leak."
+    f.grown_name = "One app"
+    assert vitals.story.verdict(f).head == "One app may have a memory leak."
     f.total = 1000 * MIB
     f.used = 950 * MIB
     assert vitals.story.verdict(f).head == "Memory is almost full."
