@@ -15,6 +15,8 @@ pub struct App {
     pub title: str = ""
     pub memory: u64 = 0
     pub grown: i64 = 0
+    /// At least one process in this group was present in the last sample.
+    pub continued: bool = false
     pub cpu: f32 = 0.0
     pub count: u64 = 0
     pub pids: Vec<u64> = []
@@ -69,7 +71,8 @@ pub fn apps(procs: Vec<Proc>, before: Map<u64, u64>, span: f64) -> Vec<App> {
     let out: Vec<App> = []
     let slot: Map<str, u64> = Map.new()
     for p in procs {
-        let used = if before.lookup(p.key()) is .Some(old) && p.busy >= old { p.busy - old } else { 0 }
+        let previous = before.lookup(p.key())
+        let used = if previous is .Some(old) && p.busy >= old { p.busy - old } else { 0 }
         let share = if span > 0.0 { (used.to_f64() * 100.0 / span).to_f32() } else { 0.0 }
         let i = match slot.lookup(p.exe) {
             .Some(i) => i
@@ -80,6 +83,7 @@ pub fn apps(procs: Vec<Proc>, before: Map<u64, u64>, span: f64) -> Vec<App> {
             }
         }
         out[i].memory += p.memory
+        if previous.is_some() { out[i].continued = true }
         out[i].cpu += share
         out[i].count += 1
         out[i].pids.push(p.pid)

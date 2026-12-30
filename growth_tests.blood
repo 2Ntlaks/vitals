@@ -1,0 +1,59 @@
+namespace vitals.tests
+
+const MIB: u64 = 1048576
+
+fn rising(minutes: u64, step: u64) -> vitals.growth.Trend {
+    let t = vitals.growth.start(100 * MIB, 0)
+    for s in 1..=(minutes * 60) {
+        t.observe((100 + step * s / 60) * MIB, s * 1000)
+    }
+    t
+}
+
+test "a 600 MB jump followed by a plateau never says keeps growing" {
+    let t = vitals.growth.start(100 * MIB, 0)
+    for s in 1..=1200u64 {
+        t.observe(700 * MIB, s * 1000)
+        assert t.rise(700 * MIB) == 0
+    }
+    assert t.first == 100 * MIB
+}
+
+test "growth needs three meaningful increases and stops on a plateau or drop" {
+    assert rising(2, 50).rise(200 * MIB) == 0
+    assert rising(5, 31).rise(255 * MIB) == 0
+    let t = rising(3, 32)
+    let f = vitals.story.Facts {}
+    f.consider_growth("Editor", t, 196 * MIB)
+    assert vitals.story.verdict(f).head == "Editor keeps growing."
+    assert vitals.story.verdict(f).detail.contains("96 MB over 3 min")
+    for s in 181..=240u64 { t.observe(196 * MIB, s * 1000) }
+    assert t.rise(196 * MIB) == 0
+    t = rising(3, 32)
+    t.observe(100 * MIB, 181000)
+    assert t.rise(100 * MIB) == 0
+}
+
+test "possible leak needs both duration and size and gives way to full memory" {
+    assert !vitals.growth.possible_leak(9, 900 * MIB)
+    assert !vitals.growth.possible_leak(10, 499 * MIB)
+    let f = vitals.story.Facts {}
+    f.consider_growth("Editor", rising(10, 50), 600 * MIB)
+    f.consider_growth("Browser", rising(3, 200), 700 * MIB)
+    assert vitals.story.verdict(f).head == "Possible memory leak in Editor."
+    f.total = 1000 * MIB
+    f.used = 950 * MIB
+    assert vitals.story.verdict(f).head == "Memory is almost full."
+}
+
+test "time away and a replacement process cannot inherit a streak" {
+    let t = rising(4, 50)
+    t.observe(700 * MIB, 300000)
+    assert t.minutes == 0
+    let old = vitals.scan.Proc { pid: 10, born: 1, exe: "editor", busy: 10, memory: 100 }
+    let next = vitals.scan.Proc { pid: 10, born: 2, exe: "editor", busy: 10, memory: 300 }
+    let seen: Map<u64, u64> = Map.new()
+    seen.insert(old.key(), 10)
+    assert !vitals.scan.apps([next], seen, 10.0)[0].continued
+    assert vitals.scan.apps([old], seen, 10.0)[0].continued
+}

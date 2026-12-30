@@ -1,0 +1,49 @@
+/// Per-app memory measured in bytes, with time in milliseconds of system uptime.
+namespace vitals.growth
+
+const MINUTE: u64 = 60000
+const STEP: u64 = 32 * 1048576
+
+@derive(Copy)
+pub struct Trend {
+    pub first: u64
+    pub since: u64
+    pub minutes: u64 = 0
+    priv checkpoint: u64
+    priv at: u64
+    priv last: u64
+}
+
+pub fn start(bytes: u64, now: u64) -> Trend {
+    Trend { first: bytes, since: bytes, checkpoint: bytes, at: now, last: now }
+}
+
+/// Count consecutive minute-to-minute rises. A large initial allocation earns
+/// only one step, just like a small one. Don't join observations across sleep.
+pub fn Trend.observe(mut t: Trend, bytes: u64, now: u64) {
+    if now < t.last || now - t.last > 5000 || (bytes < t.checkpoint && t.checkpoint - bytes >= STEP) {
+        t.minutes = 0
+        t.since = bytes
+        t.checkpoint = bytes
+        t.at = now
+    } else if now - t.at >= MINUTE {
+        if bytes >= t.checkpoint && bytes - t.checkpoint >= STEP {
+            t.minutes += 1
+        } else {
+            t.minutes = 0
+            t.since = bytes
+        }
+        t.at = now
+        t.checkpoint = bytes
+    }
+    t.last = now
+}
+
+pub fn Trend.rise(t: Trend, bytes: u64) -> u64 {
+    if t.minutes < 3 || bytes <= t.since { return 0 }
+    bytes - t.since
+}
+
+pub fn possible_leak(minutes: u64, bytes: u64) -> bool {
+    minutes >= 10 && bytes >= 500 * 1048576
+}

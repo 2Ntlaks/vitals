@@ -24,7 +24,7 @@ Task Manager gives you numbers. Vitals gives you a sentence: what is going on, w
 | **Rewind** | Point at the chart to see which app was busiest at any second of the last five minutes. |
 | **Quiet apps** | Finds apps that hold memory without doing anything, and suggests the largest one to close. |
 | **Try before you close** | Click an app to see where memory would land without it. Closing takes two clicks and works like the app's own X button, so it can still ask you to save. |
-| **Growth** | "up 320 MB" marks apps that keep taking more memory since you opened Vitals. |
+| **Growth** | "up 320 MB" compares an app with its first reading. The headline calls out growth after three consecutive rises of at least 32 MB per minute. Ten such rises totalling at least 500 MB flag a possible leak. Normal work can cause this too. |
 | **Mini mode** | A small strip that floats above your other windows. |
 | **Made for sharing** | **Hide names** swaps app names for "App 1", "App 2". **Copy picture** puts a clean image on your clipboard. |
 
