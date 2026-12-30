@@ -1,0 +1,28 @@
+/// Vitals: a small Windows system monitor, written only in Blood.
+/// `ffi` lists every Windows function the app may call. There is no C code.
+Package {
+    name: "vitals"
+    version: "0.1.0"
+    entry: "vitals.main"
+    windows: Windows { icon: "vitals.ico", product: "Vitals", description: "Vitals" }
+    ffi: .Some { value: Ffi {
+        symbols: [
+            "GlobalMemoryStatusEx", "NtQuerySystemInformation", "GetDiskFreeSpaceExW", "GetSystemPowerStatus",
+            "PdhOpenQueryW", "PdhAddEnglishCounterW", "PdhCollectQueryData", "PdhGetFormattedCounterArrayW", "RegGetValueW",
+            "GetIfTable2", "FreeMibTable", "RtlMoveMemory", "VirtualAlloc", "VirtualFree", "GetTickCount64", "GetLocalTime",
+            "OpenProcess", "CloseHandle", "QueryFullProcessImageNameW", "GetCurrentProcessId",
+            "GetFileVersionInfoSizeW", "GetFileVersionInfoW", "VerQueryValueW",
+            "GetModuleHandleW", "GetModuleHandleA", "GetProcAddress", "RegisterClassExA", "CreateWindowExA", "ShowWindow", "IsWindow", "IsIconic",
+            "PeekMessageW", "TranslateMessage", "DispatchMessageW", "MsgWaitForMultipleObjects", "PostMessageW", "DestroyWindow",
+            "SetWindowPos", "GetWindowRect", "GetCursorPos", "WindowFromPoint", "SetCapture", "ReleaseCapture", "LoadCursorW", "LoadIconW",
+            "GetForegroundWindow", "GetTopWindow", "GetWindow", "IsWindowVisible", "GetWindowTextLengthW", "GetWindowThreadProcessId",
+            "SetProcessDpiAwarenessContext", "GetDpiForSystem", "GetSystemMetrics", "DwmSetWindowAttribute",
+            "GetDC", "ReleaseDC", "CreateCompatibleDC", "CreateDIBSection", "CreateCompatibleBitmap", "DeleteDC", "OpenClipboard", "EmptyClipboard", "SetClipboardData", "CloseClipboard", "SelectObject", "BitBlt",
+            "Gdip*", "GdiplusStartup",
+        ]
+        windows: Link {
+            libs: ["user32", "gdi32", "gdiplus", "dwmapi", "ntdll", "iphlpapi", "version", "pdh", "advapi32"]
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    } }
+}

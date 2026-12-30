@@ -1,0 +1,167 @@
+/// Turns raw Windows tables into apps and percentages.
+namespace vitals.scan
+
+pub struct Proc {
+    pub exe: str
+    pub pid: u64
+    pub born: u64
+    pub memory: u64
+    pub busy: u64
+}
+
+/// Every process that shares one program file, added together.
+pub struct App {
+    pub exe: str
+    pub title: str = ""
+    pub memory: u64 = 0
+    pub grown: i64 = 0
+    pub cpu: f32 = 0.0
+    pub count: u64 = 0
+    pub pids: Vec<u64> = []
+    /// Seconds without real work, counted from when Vitals opened.
+    pub quiet: u64 = 0
+}
+
+/// Size of one SYSTEM_PROCESS_INFORMATION record on 64-bit Windows, before its threads.
+const RECORD: u64 = 256
+
+/// Reads the process table. Memory is the private working set, the figure Task Manager shows.
+/// `base` is the address the table was written to; Windows stores each name as an address in it.
+pub fn processes(raw: [u8], base: u64) -> Vec<Proc> {
+    let out: Vec<Proc> = []
+    let at: u64 = 0
+    while at + RECORD <= raw.len() {
+        let next = std.bytes.load_u32_le(raw, at).to_u64()
+        let pid = std.bytes.load_u64_le(raw, at + 80)
+        if pid != 0 {
+            let units = vitals.win.unit(raw, at + 56).to_u64() / 2
+            let where_ = std.bytes.load_u64_le(raw, at + 64)
+            let name = if where_ >= base && where_ - base < raw.len() { vitals.win.narrow(raw, where_ - base, units) } else { "unknown" }
+            out.push(Proc {
+                exe: stem(name)
+                pid
+                born: std.bytes.load_u64_le(raw, at + 32)
+                memory: std.bytes.load_u64_le(raw, at + 8)
+                busy: std.bytes.load_u64_le(raw, at + 40) + std.bytes.load_u64_le(raw, at + 48)
+            })
+        }
+        if next == 0 { break }
+        at += next
+    }
+    out
+}
+
+/// `Chrome.EXE` -> `chrome`: lower case, without the extension.
+pub fn stem(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    let raw = std.bytes.of_str(name)
+    for b in raw { out.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+    let low = out.to_str() ?? "?"
+    if low.ends_with(".exe") { low[0..low.len() - 4].clone() } else { low }
+}
+
+/// Identifies one process even when Windows reuses its number.
+pub fn Proc.key(p: Proc) -> u64 { (p.born ^ (p.pid << 40)) }
+
+/// Adds processes up by program, largest memory first. `before` holds each process's earlier
+/// busy time; `span` is the processor time that all cores together could have spent since.
+pub fn apps(procs: Vec<Proc>, before: Map<u64, u64>, span: f64) -> Vec<App> {
+    let out: Vec<App> = []
+    let slot: Map<str, u64> = Map.new()
+    for p in procs {
+        let used = if before.lookup(p.key()) is .Some(old) && p.busy >= old { p.busy - old } else { 0 }
+        let share = if span > 0.0 { (used.to_f64() * 100.0 / span).to_f32() } else { 0.0 }
+        let i = match slot.lookup(p.exe) {
+            .Some(i) => i
+            .None => {
+                slot.insert(p.exe.clone(), out.len())
+                out.push(App { exe: p.exe.clone() })
+                out.len() - 1
+            }
+        }
+        out[i].memory += p.memory
+        out[i].cpu += share
+        out[i].count += 1
+        out[i].pids.push(p.pid)
+    }
+    out.sort_by { a, b => b.memory.cmp(a.memory) }
+    out
+}
+
+@derive(Copy)
+pub struct Core { pub idle: u64, pub total: u64 }
+
+/// Idle and total time of each logical processor. Windows counts idle time inside kernel time.
+pub fn cores(raw: [u8], n: u64) -> Vec<Core> {
+    let out: Vec<Core> = []
+    for i in 0..n {
+        let at = i * 48
+        if at + 48 > raw.len() { break }
+        out.push(Core {
+            idle: std.bytes.load_u64_le(raw, at)
+            total: std.bytes.load_u64_le(raw, at + 8) + std.bytes.load_u64_le(raw, at + 16)
+        })
+    }
+    out
+}
+
+/// How busy a core was between two readings, 0 to 100.
+pub fn busy(a: Core, b: Core) -> f32 {
+    if b.total <= a.total || b.idle < a.idle { return 0.0 }
+    let total = (b.total - a.total).to_f64()
+    let idle = (b.idle - a.idle).to_f64()
+    if idle >= total { 0.0 } else { ((total - idle) * 100.0 / total).to_f32() }
+}
+
+/// Bytes received and sent so far on physical network adapters that are up.
+pub fn traffic(raw: [u8]) -> (u64, u64) {
+    let down: u64 = 0
+    let up: u64 = 0
+    let at: u64 = 0
+    while at + 1352 <= raw.len() {
+        if (raw[at + 1152] & 1) == 1 && std.bytes.load_u32_le(raw, at + 1156) == 1 {
+            down += std.bytes.load_u64_le(raw, at + 1208)
+            up += std.bytes.load_u64_le(raw, at + 1280)
+        }
+        at += 1352
+    }
+    (down, up)
+}
+
+/// One figure from Windows' graphics counters: `pid_12_luid_0x0_0xD3F5_phys_0_eng_0_engtype_3D`.
+pub struct Engine { pub name: str, pub load: f64 }
+
+/// Reads the counter list. Each item is a name address and a number.
+pub fn engines(raw: [u8], base: u64, count: u64) -> Vec<Engine> {
+    let out: Vec<Engine> = []
+    for i in 0..count {
+        let at = i * 24
+        if at + 24 > raw.len() { break }
+        let name = std.bytes.load_u64_le(raw, at)
+        // 0 and 1 mean the figure is valid.
+        if std.bytes.load_u32_le(raw, at + 8) > 1 || name < base || name - base >= raw.len() { continue }
+        out.push(Engine { name: vitals.win.narrow(raw, name - base, 200), load: std.f64.from_bits(std.bytes.load_u64_le(raw, at + 16)) })
+    }
+    out
+}
+
+/// How busy the graphics chip is: add up what every process asks of each engine, and take the
+/// busiest engine, as Task Manager does.
+pub fn graphics(list: Vec<Engine>) -> f32 {
+    let sums: Map<str, f64> = Map.new()
+    let top: f64 = 0.0
+    for e in list {
+        let from = e.name.find("luid") ?? 0
+        let key = e.name[from..e.name.len()].clone()
+        let sum = (sums.lookup(key) ?? 0.0) + e.load
+        top = std.num.max(top, sum)
+        sums.insert(move key, sum)
+    }
+    std.num.min(top, 100.0).to_f32()
+}
+
+/// Below this share of the whole processor, an app is only keeping itself alive.
+pub const WORKING: f32 = 0.25
+
+/// A running average that mostly remembers the last ten seconds or so.
+pub fn smooth(before: f32, now: f32) -> f32 { before * 0.88 + now * 0.12 }

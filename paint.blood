@@ -1,0 +1,159 @@
+/// A small drawing kit over GDI+. Sizes are in design units; the display scale is applied once.
+namespace vitals.paint
+
+@derive(Copy, Eq)
+pub enum Face { Light, Regular, Strong }
+
+@derive(Copy, Eq)
+pub enum Side { Left, Right, Center }
+
+@derive(Copy)
+struct Cut { face: Face, size: f32, id: u64 }
+
+pub struct Kit {
+    pub dc: u64 = 0
+    g: u64 = 0
+    brush: u64 = 0
+    pen: u64 = 0
+    families: Vec<u64> = []
+    fonts: Vec<Cut> = []
+    left: u64 = 0
+    right: u64 = 0
+    center: u64 = 0
+}
+
+pub fn Kit.open(screen: u64, w: i32, h: i32, zoom: f32) -> Kit needs { vitals.win.Desk, vitals.win.Gdip } {
+    let k = Kit {}
+    let token: u64 = 0
+    let _ = vitals.win.Gdip.startup(mut token, vitals.win.GdiplusInput {}, 0)
+    let bits: u64 = 0
+    k.dc = vitals.win.Desk.memory_dc(screen)
+    let _ = vitals.win.Desk.select(k.dc, vitals.win.Desk.memory_bitmap(screen, vitals.win.BitmapInfo { w, h: 0 - h }, 0, mut bits, 0, 0))
+    let _ = vitals.win.Gdip.from_dc(k.dc, mut k.g)
+    let _ = vitals.win.Gdip.smoothing(k.g, 4)
+    let _ = vitals.win.Gdip.text_hint(k.g, 4)
+    let _ = vitals.win.Gdip.pixel_offset(k.g, 4)
+    let _ = vitals.win.Gdip.scale(k.g, zoom, zoom, 0)
+    let _ = vitals.win.Gdip.brush(0xFF000000, mut k.brush)
+    let _ = vitals.win.Gdip.pen(0xFF000000, 1.0, 0, mut k.pen)
+    let _ = vitals.win.Gdip.pen_join(k.pen, 2)
+    for name in ["Bahnschrift Light", "Bahnschrift", "Bahnschrift SemiBold"] {
+        let f: u64 = 0
+        // Segoe UI is on every Windows version, in case Bahnschrift was removed.
+        if vitals.win.Gdip.family(vitals.win.wide(name), 0, mut f) != 0 {
+            let _ = vitals.win.Gdip.family(vitals.win.wide("Segoe UI"), 0, mut f)
+        }
+        k.families.push(f)
+    }
+    k.left = format(0)
+    k.center = format(1)
+    k.right = format(2)
+    k
+}
+
+priv fn format(align: i32) -> u64 needs { vitals.win.Gdip } {
+    let base: u64 = 0
+    let out: u64 = 0
+    let _ = vitals.win.Gdip.typographic(mut base)
+    let _ = vitals.win.Gdip.clone_format(base, mut out)
+    let _ = vitals.win.Gdip.format_flags(out, 0x5004)
+    let _ = vitals.win.Gdip.format_align(out, align)
+    let _ = vitals.win.Gdip.format_trim(out, 3)
+    out
+}
+
+priv fn Kit.font(mut k: Kit, face: Face, size: f32) -> u64 needs { vitals.win.Gdip } {
+    for c in k.fonts { if c.face == face && c.size == size { return c.id } }
+    let family = k.families[match face { .Light => 0, .Regular => 1, .Strong => 2 }]
+    let id: u64 = 0
+    let _ = vitals.win.Gdip.font(family, size, 0, 0, mut id)
+    k.fonts.push(Cut { face, size, id })
+    id
+}
+
+pub fn Kit.clear(k: Kit, color: u32) needs { vitals.win.Gdip } { let _ = vitals.win.Gdip.clear(k.g, color) }
+
+pub fn Kit.done(k: Kit) needs { vitals.win.Gdip } { let _ = vitals.win.Gdip.flush(k.g, 1) }
+
+/// Draws one line of text in a box `w` wide, ending in "..." when it does not fit.
+pub fn Kit.text(mut k: Kit, s: str, x: f32, y: f32, w: f32, size: f32, face: Face, color: u32, side: Side) needs { vitals.win.Gdip } {
+    let u = vitals.win.wide(s)
+    let font = k.font(face, size)
+    let how = match side { .Left => k.left, .Right => k.right, .Center => k.center }
+    let _ = vitals.win.Gdip.brush_color(k.brush, color)
+    let _ = vitals.win.Gdip.text(k.g, u, (u.len() - 1).to_i32(), font, vitals.win.RectF { x, y, w, h: size * 1.6 }, how, k.brush)
+}
+
+pub fn Kit.width(mut k: Kit, s: str, size: f32, face: Face) -> f32 needs { vitals.win.Gdip } {
+    let u = vitals.win.wide(s)
+    let font = k.font(face, size)
+    let out = vitals.win.RectF {}
+    let chars: i32 = 0
+    let rows: i32 = 0
+    let _ = vitals.win.Gdip.measure(k.g, u, (u.len() - 1).to_i32(), font, vitals.win.RectF { w: 4000.0, h: size * 2.0 }, k.left, mut out, mut chars, mut rows)
+    out.w
+}
+
+pub fn Kit.rect(k: Kit, x: f32, y: f32, w: f32, h: f32, color: u32) needs { vitals.win.Gdip } {
+    let _ = vitals.win.Gdip.brush_color(k.brush, color)
+    let _ = vitals.win.Gdip.fill_rect(k.g, k.brush, x, y, w, h)
+}
+
+pub fn Kit.dot(k: Kit, x: f32, y: f32, r: f32, color: u32) needs { vitals.win.Gdip } {
+    let _ = vitals.win.Gdip.brush_color(k.brush, color)
+    let _ = vitals.win.Gdip.fill_ellipse(k.g, k.brush, x - r, y - r, r * 2.0, r * 2.0)
+}
+
+pub fn Kit.line(k: Kit, x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: u32) needs { vitals.win.Gdip } {
+    k.ink(width, color)
+    let _ = vitals.win.Gdip.line(k.g, k.pen, x1, y1, x2, y2)
+}
+
+/// Joins `x, y, x, y, ..` with straight segments.
+pub fn Kit.trace(k: Kit, points: [f32], width: f32, color: u32) needs { vitals.win.Gdip } {
+    if points.len() < 4 { return }
+    k.ink(width, color)
+    let _ = vitals.win.Gdip.lines(k.g, k.pen, points, (points.len() / 2).to_i32())
+}
+
+priv fn Kit.ink(k: Kit, width: f32, color: u32) needs { vitals.win.Gdip } {
+    let _ = vitals.win.Gdip.pen_color(k.pen, color)
+    let _ = vitals.win.Gdip.pen_width(k.pen, width)
+}
+
+/// A box with separate top and bottom corner radii.
+priv fn shape(x: f32, y: f32, w: f32, h: f32, top: f32, bottom: f32) -> u64 needs { vitals.win.Gdip } {
+    let p: u64 = 0
+    let t = std.num.max(top, 0.01) * 2.0
+    let b = std.num.max(bottom, 0.01) * 2.0
+    let _ = vitals.win.Gdip.path(0, mut p)
+    let _ = vitals.win.Gdip.path_arc(p, x, y, t, t, 180.0, 90.0)
+    let _ = vitals.win.Gdip.path_arc(p, x + w - t, y, t, t, 270.0, 90.0)
+    let _ = vitals.win.Gdip.path_arc(p, x + w - b, y + h - b, b, b, 0.0, 90.0)
+    let _ = vitals.win.Gdip.path_arc(p, x, y + h - b, b, b, 90.0, 90.0)
+    let _ = vitals.win.Gdip.path_close(p)
+    p
+}
+
+pub fn Kit.fill(k: Kit, x: f32, y: f32, w: f32, h: f32, top: f32, bottom: f32, color: u32) needs { vitals.win.Gdip } {
+    let p = shape(x, y, w, h, top, bottom)
+    let _ = vitals.win.Gdip.brush_color(k.brush, color)
+    let _ = vitals.win.Gdip.path_fill(k.g, k.brush, p)
+    let _ = vitals.win.Gdip.path_free(p)
+}
+
+pub fn Kit.outline(k: Kit, x: f32, y: f32, w: f32, h: f32, top: f32, bottom: f32, width: f32, color: u32) needs { vitals.win.Gdip } {
+    let p = shape(x, y, w, h, top, bottom)
+    k.ink(width, color)
+    let _ = vitals.win.Gdip.path_draw(k.g, k.pen, p)
+    let _ = vitals.win.Gdip.path_free(p)
+}
+
+/// Limits drawing to a rounded box until `unclip`.
+pub fn Kit.clip(k: Kit, x: f32, y: f32, w: f32, h: f32, top: f32, bottom: f32) needs { vitals.win.Gdip } {
+    let p = shape(x, y, w, h, top, bottom)
+    let _ = vitals.win.Gdip.clip(k.g, p, 0)
+    let _ = vitals.win.Gdip.path_free(p)
+}
+
+pub fn Kit.unclip(k: Kit) needs { vitals.win.Gdip } { let _ = vitals.win.Gdip.unclip(k.g) }

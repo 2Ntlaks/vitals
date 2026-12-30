@@ -1,0 +1,325 @@
+/// The window: opens it, waits for the mouse, keys and the once-a-second reading.
+namespace vitals
+
+const SECOND: u64 = 1000000000
+const FRAME: u64 = 33000000
+const GLIDE: u64 = 8
+
+pub fn main() -> u8 {
+    provide { vitals.win.Sys, vitals.win.Desk, vitals.win.Gdip } { run() }
+}
+
+/// `full_w` and `full_h` are the normal window size; `w` and `h` are its size now.
+@derive(Copy)
+struct Stage { hwnd: u64, screen: u64, w: i32, h: i32, zoom: f32, full_w: i32, full_h: i32 }
+
+priv fn run() -> u8 needs { vitals.win.Sys, vitals.win.Desk, vitals.win.Gdip } {
+    let .Some(s) = open_window() else { return 2 }
+    let kit = vitals.paint.Kit.open(s.screen, s.w, s.h, s.zoom)
+    let meter = vitals.meter.Meter.new()
+    let look = vitals.view.Look {}
+    look.dark = vitals.meter.prefers_dark()
+    look.c = vitals.view.palette(look.dark)
+    meter.sample(front_pid())
+    look.ease(meter, 1.0)
+    vitals.view.draw(mut kit, meter, look)
+    let _ = vitals.win.Desk.show(s.hwnd, 5)
+    present(s, kit)
+
+    // The second reading comes early, so the page fills in quickly.
+    let next_sample = std.perf.now_ns() + SECOND / 4
+    let next_frame: u64 = 0
+    let frames: u64 = 0
+    let dirty = true
+    let drag: Option<vitals.win.Point> = .None
+    let pressed_at = vitals.win.Point {}
+    let moved = false
+    // Follows the Windows theme until the person picks one here.
+    let follow_theme = true
+    let armed_until: u64 = 0
+    let note_until: u64 = 0
+
+    while vitals.win.Desk.alive(s.hwnd) != 0 {
+        let msg = vitals.win.Message {}
+        while vitals.win.Desk.peek(mut msg, 0, 0, 0, 1) != 0 {
+            let x = low(msg.lparam).to_f32() / s.zoom
+            let y = low(msg.lparam >> 16).to_f32() / s.zoom
+            if msg.id == 0x0200 {
+                if drag is .Some(grip) {
+                    let p = vitals.win.Point {}
+                    let _ = vitals.win.Desk.cursor(mut p)
+                    // A shaky click is not a drag.
+                    if away(p.x, pressed_at.x) > 4 || away(p.y, pressed_at.y) > 4 { moved = true }
+                    if moved { let _ = vitals.win.Desk.place(s.hwnd, 0, p.x - grip.x, p.y - grip.y, 0, 0, 0x15) }
+                } else {
+                    let spot = vitals.view.hit(meter, look, x, y)
+                    if spot != look.hover {
+                        look.hover = spot
+                        dirty = true
+                    }
+                }
+            } else if msg.id == 0x0201 {
+                let spot = vitals.view.hit(meter, look, x, y)
+                dirty = true
+                match spot {
+                    .Bar => {
+                        drag = .Some(vitals.win.Point { x: low(msg.lparam), y: low(msg.lparam >> 16) })
+                        let _ = vitals.win.Desk.cursor(mut pressed_at)
+                        moved = false
+                        let _ = vitals.win.Desk.capture(s.hwnd)
+                    }
+                    .Quit => { let _ = vitals.win.Desk.destroy(s.hwnd) }
+                    .Shrink => { let _ = vitals.win.Desk.show(s.hwnd, 6) }
+                    .Pin => {
+                        look.pinned = !look.pinned
+                        let _ = vitals.win.Desk.place(s.hwnd, layer(look), 0, 0, 0, 0, 0x13)
+                    }
+                    .Hide => look.hide = !look.hide
+                    .Theme => {
+                        follow_theme = false
+                        flip_theme(mut look)
+                    }
+                    .Mini => set_mini(mut s, mut look, true)
+                    .Copy => {
+                        look.note = if copy_picture(s, mut kit, meter, mut look) { "Picture copied. Paste it anywhere." } else { "Could not copy. Please try again." }
+                        note_until = std.perf.now_ns() + SECOND * 4
+                    }
+                    .App(i) => pick(mut look, meter, i)
+                    .Close => {
+                        if look.armed {
+                            if vitals.view.find(meter, look) is .Some(i) {
+                                let _ = close_windows(meter.apps[i], true)
+                                look.note = "Asked ${vitals.view.shown_name(meter, look, i)} to close."
+                                note_until = std.perf.now_ns() + SECOND * 4
+                            }
+                            look.armed = false
+                            look.can_close = false
+                            look.picked = .None
+                        } else {
+                            look.armed = true
+                            armed_until = std.perf.now_ns() + SECOND * 4
+                        }
+                    }
+                    .Nothing | .Rest | .Chart(_) => {
+                        look.picked = .None
+                        look.armed = false
+                        look.can_close = false
+                    }
+                }
+            } else if msg.id == 0x0202 {
+                if drag.is_some() {
+                    drag = .None
+                    let _ = vitals.win.Desk.release()
+                    if look.mini && !moved {
+                        set_mini(mut s, mut look, false)
+                        dirty = true
+                    }
+                }
+            } else if msg.id == 0x0100 {
+                if look.mini && msg.wparam == 0x1B { set_mini(mut s, mut look, false) } else { key(mut look, meter, msg.wparam) }
+                dirty = true
+            } else {
+                if msg.id == 0x000F { dirty = true }
+                let _ = vitals.win.Desk.translate(msg)
+                let _ = vitals.win.Desk.dispatch(msg)
+            }
+        }
+        if vitals.win.Desk.alive(s.hwnd) == 0 { break }
+
+        let now = std.perf.now_ns()
+        if now >= next_sample {
+            meter.sample(front_pid())
+            suggest(mut meter)
+            if follow_theme && vitals.meter.prefers_dark() != look.dark { flip_theme(mut look) }
+            next_sample = now + SECOND
+            // Glide only while someone is likely watching; otherwise one plain redraw is enough.
+            let inside = pointer_inside(s)
+            frames = if inside || meter.history.len() < 4 { GLIDE } else { 1 }
+            if !inside { look.hover = .Nothing }
+            if look.picked.is_some() && vitals.view.find(meter, look).is_none() {
+                look.picked = .None
+                look.can_close = false
+                look.armed = false
+            }
+        }
+        if look.armed && now >= armed_until {
+            look.armed = false
+            dirty = true
+        }
+        if !look.note.is_empty() && now >= note_until {
+            look.note = ""
+            dirty = true
+        }
+        let hidden = vitals.win.Desk.minimized(s.hwnd) != 0
+        if frames > 0 && now >= next_frame {
+            look.ease(meter, if frames == 1 || hidden { 1.0 } else { 0.35 })
+            frames = if hidden { 0 } else { frames - 1 }
+            next_frame = now + FRAME
+            dirty = true
+        }
+        if dirty && !hidden {
+            vitals.view.draw(mut kit, meter, look)
+            present(s, kit)
+            dirty = false
+        }
+        let until = if frames > 0 { std.num.min(next_frame, next_sample) } else { next_sample }
+        let later = std.perf.now_ns()
+        let ms = if until > later { (until - later) / 1000000 + 1 } else { 0 }
+        let _ = vitals.win.Desk.wait(0, 0, 0, ms.to_u32(), 0x04FF)
+    }
+    0
+}
+
+/// The signed 16-bit number in the low half of a mouse position.
+priv fn low(l: u64) -> i32 {
+    let v = (l & 0xFFFF).to_i32()
+    if v >= 0x8000 { v - 0x10000 } else { v }
+}
+
+priv fn pick(mut look: vitals.view.Look, meter: vitals.meter.Meter, i: u64) needs { vitals.win.Desk } {
+    look.armed = false
+    look.note = ""
+    look.picked = .Some(meter.apps[i].exe.clone())
+    look.can_close = close_windows(meter.apps[i], false) > 0
+}
+
+priv fn key(mut look: vitals.view.Look, meter: vitals.meter.Meter, code: u64) needs { vitals.win.Desk } {
+    let shown = std.num.min(meter.apps.len(), vitals.view.ROWS)
+    if code == 0x1B {
+        look.picked = .None
+        look.armed = false
+        look.can_close = false
+    } else if (code == 0x28 || code == 0x26) && shown > 0 {
+        let to = match vitals.view.find(meter, look) {
+            .Some(i) => if code == 0x28 { std.num.min(i + 1, shown - 1) } else if i > 0 { std.num.min(i - 1, shown - 1) } else { 0 }
+            .None => 0
+        }
+        look.hover = .Nothing
+        pick(mut look, meter, to)
+    }
+}
+
+/// Counts an app's visible, titled windows. With `ask`, also sends each one the same request as its
+/// X button, so the app can still offer to save your work. Nothing is ever killed by force.
+priv fn close_windows(app: vitals.scan.App, ask: bool) -> u64 needs { vitals.win.Desk } {
+    if app.exe == "vitals" || vitals.story.is_shell(app.exe) { return 0 }
+    let found: Vec<u64> = []
+    let h = vitals.win.Desk.top_window(0)
+    let seen: u64 = 0
+    while h != 0 && seen < 5000 {
+        if vitals.win.Desk.visible(h) != 0 && vitals.win.Desk.title_len(h) > 0 {
+            let pid: u32 = 0
+            let _ = vitals.win.Desk.owner_pid(h, mut pid)
+            if app.pids.contains(pid.to_u64()) { found.push(h) }
+        }
+        h = vitals.win.Desk.next_window(h, 2)
+        seen += 1
+    }
+    if ask { for w in found { let _ = vitals.win.Desk.post(w, 0x0010, 0, 0) } }
+    found.len()
+}
+
+priv fn open_window() -> Option<Stage> needs { vitals.win.Desk } {
+    let _ = vitals.win.Desk.dpi_aware(std.u64.MAX - 1)
+    let sw = vitals.win.Desk.metric(0)
+    let sh = vitals.win.Desk.metric(1)
+    // Follow the display scale, but always fit on the screen.
+    let zoom = std.num.min(vitals.win.Desk.dpi().to_f32() / 96.0, std.num.min(sw.to_f32() * 0.96 / vitals.view.W, sh.to_f32() * 0.92 / vitals.view.H))
+    let w = (vitals.view.W * zoom).to_i32()
+    let h = (vitals.view.H * zoom).to_i32()
+    let me = vitals.win.Desk.module(0)
+    let icon = vitals.win.Desk.load_icon(me, 1)
+    let class = vitals.win.WindowClass {
+        // Windows' own default behaviour is enough: every message we care about reaches our loop.
+        proc: vitals.win.Desk.proc_address(vitals.win.Desk.module_named(c"user32.dll"), c"DefWindowProcA")
+        instance: me
+        icon
+        icon_small: icon
+        cursor: vitals.win.Desk.load_cursor(0, 32512)
+        name: c"VitalsWindow".as_ptr()
+    }
+    if vitals.win.Desk.register(class) == 0 { return .None }
+    let hwnd = vitals.win.Desk.create(0x00040000, c"VitalsWindow", c"Vitals", 0x800A0000, (sw - w) / 2, (sh - h) / 2, w, h, 0, 0, me, 0)
+    if hwnd == 0 { return .None }
+    let round: u32 = 2
+    let _ = vitals.win.Desk.dwm_set(hwnd, 33, mut round, 4)
+    .Some(Stage { hwnd, screen: vitals.win.Desk.get_dc(hwnd), w, h, zoom, full_w: w, full_h: h })
+}
+
+priv fn present(s: Stage, kit: vitals.paint.Kit) needs { vitals.win.Desk } {
+    let _ = vitals.win.Desk.blit(s.screen, 0, 0, s.w, s.h, kit.dc, 0, 0, 0x00CC0020)
+}
+
+priv fn pointer_inside(s: Stage) -> bool needs { vitals.win.Desk } {
+    let p = vitals.win.Point {}
+    if vitals.win.Desk.cursor(mut p) == 0 { return false }
+    let packed = (p.x.to_i64().to_u64() & 0xFFFFFFFF) | (p.y.to_i64().to_u64() << 32)
+    vitals.win.Desk.window_at(packed) == s.hwnd
+}
+
+priv fn away(a: i32, b: i32) -> i32 { if a > b { a - b } else { b - a } }
+
+priv fn front_pid() -> u64 needs { vitals.win.Desk } {
+    let pid: u32 = 0
+    let _ = vitals.win.Desk.owner_pid(vitals.win.Desk.foreground(), mut pid)
+    pid.to_u64()
+}
+
+/// Picks the largest app that has sat quiet for two minutes and has a window to close.
+priv fn suggest(mut meter: vitals.meter.Meter) needs { vitals.win.Desk } {
+    let best: Option<str> = .None
+    for i in 0..std.num.min(meter.apps.len(), vitals.view.ROWS) {
+        let a = meter.apps[i]
+        if a.quiet >= 120 && a.memory >= 150 * 1048576 && close_windows(a, false) > 0 {
+            best = .Some(a.exe.clone())
+            break
+        }
+    }
+    meter.suggest = best
+}
+
+priv fn flip_theme(mut look: vitals.view.Look) {
+    look.dark = !look.dark
+    look.c = vitals.view.palette(look.dark)
+}
+
+/// Where the window belongs: -1 is above all others, -2 is the normal order.
+priv fn layer(look: vitals.view.Look) -> u64 { if look.pinned || look.mini { std.u64.MAX } else { std.u64.MAX - 1 } }
+
+/// Switches between the page and the strip, keeping the top right corner where it is.
+priv fn set_mini(mut s: Stage, mut look: vitals.view.Look, on: bool) needs { vitals.win.Desk } {
+    look.mini = on
+    look.hover = .Nothing
+    look.armed = false
+    s.w = if on { (vitals.view.MINI_W * s.zoom).to_i32() } else { s.full_w }
+    s.h = if on { (vitals.view.MINI_H * s.zoom).to_i32() } else { s.full_h }
+    let r = vitals.win.Rect {}
+    let _ = vitals.win.Desk.window_rect(s.hwnd, mut r)
+    // Stay inside the area covered by all screens together.
+    let left = vitals.win.Desk.metric(76)
+    let top = vitals.win.Desk.metric(77)
+    let x = std.num.max(left, std.num.min(r.right - s.w, left + vitals.win.Desk.metric(78) - s.w))
+    let y = std.num.max(top, std.num.min(r.top, top + vitals.win.Desk.metric(79) - s.h))
+    let _ = vitals.win.Desk.place(s.hwnd, layer(look), x, y, s.w, s.h, 0x10)
+}
+
+/// Puts a picture of the page, without its buttons, on the clipboard.
+priv fn copy_picture(s: Stage, mut kit: vitals.paint.Kit, meter: vitals.meter.Meter, mut look: vitals.view.Look) -> bool needs { vitals.win.Desk, vitals.win.Gdip } {
+    look.clean = true
+    look.hover = .Nothing
+    look.note = ""
+    vitals.view.draw(mut kit, meter, look)
+    look.clean = false
+    let dc = vitals.win.Desk.memory_dc(s.screen)
+    let picture = vitals.win.Desk.plain_bitmap(s.screen, s.full_w, s.full_h)
+    let before = vitals.win.Desk.select(dc, picture)
+    let _ = vitals.win.Desk.blit(dc, 0, 0, s.full_w, s.full_h, kit.dc, 0, 0, 0x00CC0020)
+    let _ = vitals.win.Desk.select(dc, before)
+    let _ = vitals.win.Desk.delete_dc(dc)
+    if vitals.win.Desk.clip_open(s.hwnd) == 0 { return false }
+    let _ = vitals.win.Desk.clip_empty()
+    // The clipboard owns the picture from here on.
+    let ok = vitals.win.Desk.clip_put(2, picture) != 0
+    let _ = vitals.win.Desk.clip_close()
+    ok
+}

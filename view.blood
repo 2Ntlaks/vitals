@@ -1,0 +1,405 @@
+/// Everything on the page: the headline, the five-minute chart, the memory vial and the app list.
+namespace vitals.view
+
+pub const W: f32 = 960.0
+pub const H: f32 = 632.0
+pub const ROWS: u64 = 8
+
+/// Red always means memory and ink always means the processor, in both themes.
+@derive(Copy)
+pub struct Palette {
+    pub paper: u32 = 0xFFDDE6E1
+    pub glass: u32 = 0xFFEDF3F0
+    pub rule: u32 = 0xFFC9D6D0
+    pub ink: u32 = 0xFF14302B
+    pub on_ink: u32 = 0xFFFFFFFF
+    pub soft: u32 = 0xFF4A655F
+    pub thread: u32 = 0xFF9DB0A9
+    pub blood: u32 = 0xFFB3142B
+    pub on_blood: u32 = 0xFFFFFFFF
+    pub plasma: u32 = 0xFFE6CC87
+    pub on_plasma: u32 = 0xFF14302B
+    pub layers: [u32; 8] = [0xFF6E0A1B, 0xFF8E1127, 0xFFAC1E35, 0xFFC23A4B, 0xFFD25862, 0xFFDF797D, 0xFFE99A9B, 0xFFF1B9B8]
+}
+
+pub fn palette(dark: bool) -> Palette {
+    if !dark { return Palette {} }
+    Palette {
+        paper: 0xFF10231F
+        glass: 0xFF1A332D
+        rule: 0xFF29463F
+        ink: 0xFFE6F0EB
+        on_ink: 0xFF10231F
+        soft: 0xFF9FB8B0
+        thread: 0xFF55756C
+        blood: 0xFFFF6B7A
+        on_blood: 0xFF10231F
+        plasma: 0xFFC7AB62
+        layers: [0xFFFF5C6E, 0xFFEA4A5E, 0xFFD23F53, 0xFFBC3A4C, 0xFFA83747, 0xFF973544, 0xFF873341, 0xFF78303D]
+    }
+}
+
+/// Size of the small floating strip.
+pub const MINI_W: f32 = 300.0
+pub const MINI_H: f32 = 104.0
+
+const VIAL_X: f32 = 540.0
+const VIAL_Y: f32 = 156.0
+const VIAL_W: f32 = 76.0
+const VIAL_H: f32 = 436.0
+const LIST_X: f32 = 664.0
+const LIST_W: f32 = 264.0
+const LIST_Y: f32 = 150.0
+const ROW_H: f32 = 41.0
+const CHART_X: f32 = 32.0
+const CHART_Y: f32 = 282.0
+const CHART_W: f32 = 450.0
+const CHART_H: f32 = 180.0
+const PANEL_Y: f32 = 494.0
+
+@derive(Copy, Eq)
+pub enum Spot { Nothing, Rest, Bar, Hide, Copy, Mini, Theme, Pin, Shrink, Quit, App(u64), Chart(u64), Close }
+
+pub struct Look {
+    pub hover: Spot = .Nothing
+    pub picked: Option<str> = .None
+    pub armed: bool = false
+    pub can_close: bool = false
+    pub pinned: bool = false
+    pub mini: bool = false
+    pub dark: bool = false
+    /// Shows "App 1" and so on instead of real names, for sharing.
+    pub hide: bool = false
+    /// Leaves the buttons out while a picture is taken.
+    pub clean: bool = false
+    pub c: Palette = Palette {}
+    pub note: str = ""
+    /// Eased copies of the readings, so the vial and numbers glide instead of jumping.
+    pub cpu: f32 = 0.0
+    pub memory: f32 = 0.0
+    pub levels: Vec<f32> = []
+    pub cores: Vec<f32> = []
+}
+
+/// Moves the eased values towards the readings by `t` (1 = arrive).
+pub fn Look.ease(mut l: Look, m: vitals.meter.Meter, t: f32) {
+    let mem = (m.used.to_f64() * 100.0 / std.num.max(m.total, 1).to_f64()).to_f32()
+    l.cpu = glide(l.cpu, m.cpu, t)
+    l.memory = glide(l.memory, mem, t)
+    while l.levels.len() < ROWS { l.levels.push(0.0) }
+    for i in 0..ROWS {
+        let goal = if i < m.apps.len() { (m.apps[i].memory.to_f64() / std.num.max(m.total, 1).to_f64()).to_f32() } else { 0.0 }
+        l.levels[i] = glide(l.levels[i], goal, t)
+    }
+    while l.cores.len() < m.cores.len() { l.cores.push(0.0) }
+    for i in 0..m.cores.len() { l.cores[i] = glide(l.cores[i], m.cores[i], t) }
+}
+
+priv fn glide(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// What lies under the pointer.
+pub fn hit(m: vitals.meter.Meter, l: Look, x: f32, y: f32) -> Spot {
+    if l.mini { return .Bar }
+    if x < 0.0 || y < 0.0 || x >= W || y >= H { return .Nothing }
+    if y < 40.0 {
+        if x >= W - 46.0 { return .Quit }
+        if x >= W - 88.0 { return .Shrink }
+        for i in 0..5u64 {
+            let (left, wide) = tab(i)
+            if x >= left && x < left + wide { return tab_spot(i) }
+        }
+        return .Bar
+    }
+    let shown = std.num.min(m.apps.len(), ROWS)
+    if x >= LIST_X - 10.0 && x < LIST_X + LIST_W + 10.0 && y >= LIST_Y && y < LIST_Y + ROW_H * shown.to_f32() {
+        return .App(((y - LIST_Y) / ROW_H).to_u64())
+    }
+    if x >= VIAL_X && x < VIAL_X + VIAL_W && y >= VIAL_Y && y < VIAL_Y + VIAL_H {
+        let top = VIAL_Y + VIAL_H * (1.0 - l.memory / 100.0)
+        for i in 0..std.num.min(shown, l.levels.len()) {
+            let h = l.levels[i] * VIAL_H
+            if y >= top && y < top + h { return .App(i) }
+            top += h
+        }
+        if y >= top { return .Rest }
+    }
+    if x >= LIST_X && x < LIST_X + LIST_W && y >= PANEL_Y + 56.0 && y < PANEL_Y + 92.0 && l.can_close { return .Close }
+    if x >= CHART_X && x <= CHART_X + CHART_W && y >= CHART_Y && y <= CHART_Y + CHART_H {
+        let back = (std.num.max(CHART_X + CHART_W - 5.0 - x, 0.0) / (CHART_W - 10.0) * (vitals.meter.KEEP - 1).to_f32() + 0.5).to_u64()
+        if back < m.history.len() { return .Chart(m.history.len() - 1 - back) }
+    }
+    .Nothing
+}
+
+/// Left edge and width of each text button in the title bar.
+priv fn tab(i: u64) -> (f32, f32) {
+    match i { 0 => (430.0, 104.0), 1 => (536.0, 104.0), 2 => (642.0, 54.0), 3 => (698.0, 58.0), _ => (758.0, 106.0) }
+}
+
+priv fn tab_spot(i: u64) -> Spot {
+    match i { 0 => .Hide, 1 => .Copy, 2 => .Mini, 3 => .Theme, _ => .Pin }
+}
+
+/// The name to show for app `i`, or a stand-in when names are hidden.
+pub fn shown_name(m: vitals.meter.Meter, l: Look, i: u64) -> str {
+    if l.hide && m.apps[i].exe != "vitals" { "App ${i + 1}" } else { m.apps[i].title.clone() }
+}
+
+pub fn draw(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vitals.win.Gdip } {
+    k.clear(l.c.paper)
+    if l.mini { strip(mut k, m, l); k.done(); return }
+    title_bar(mut k, l)
+    let f = m.facts()
+    if l.hide {
+        f.busy_name = "One app"
+        f.grown_name = "One app"
+        if !f.top_name.is_empty() { f.top_name = shown_name(m, l, 0) }
+        for i in 0..m.apps.len() { if m.suggest is .Some(s) && m.apps[i].exe == s { f.quiet_name = shown_name(m, l, i) } }
+    }
+    let v = vitals.story.verdict(f)
+    k.text(v.head, 32.0, 48.0, 896.0, 34.0, .Regular, if v.alarm { l.c.blood } else { l.c.ink }, .Left)
+    k.text(v.detail, 32.0, 96.0, 896.0, 16.0, .Regular, l.c.soft, .Left)
+    processor(mut k, m, l)
+    chart(mut k, m, l)
+    footer(mut k, m, l)
+    vial(mut k, m, l)
+    list(mut k, m, l)
+    panel(mut k, m, l)
+    k.done()
+}
+
+priv fn title_bar(mut k: vitals.paint.Kit, l: Look) needs { vitals.win.Gdip } {
+    k.dot(37.0, 20.0, 4.5, l.c.blood)
+    k.text("Vitals", 48.0, 11.0, 200.0, 14.0, .Strong, l.c.ink, .Left)
+    if l.clean {
+        k.text("Made with Blood", W - 332.0, 11.0, 300.0, 14.0, .Regular, l.c.soft, .Right)
+        return
+    }
+    if l.hover is .Shrink { k.fill(W - 86.0, 7.0, 38.0, 26.0, 6.0, 6.0, l.c.rule) }
+    if l.hover is .Quit { k.fill(W - 46.0, 7.0, 38.0, 26.0, 6.0, 6.0, l.c.blood) }
+    for i in 0..5u64 {
+        let (left, wide) = tab(i)
+        if l.hover == tab_spot(i) { k.fill(left, 7.0, wide, 26.0, 6.0, 6.0, l.c.rule) }
+        let on = (i == 0 && l.hide) || (i == 4 && l.pinned)
+        let name = match i {
+            0 => if l.hide { "Names hidden" } else { "Hide names" }
+            1 => "Copy picture"
+            2 => "Mini"
+            3 => if l.dark { "Light" } else { "Dark" }
+            _ => if l.pinned { "On top: yes" } else { "Keep on top" }
+        }
+        k.text(name, left, 12.0, wide, 13.0, if on { .Strong } else { .Regular }, if on { l.c.blood } else { l.c.ink }, .Center)
+    }
+    k.line(W - 73.0, 20.5, W - 61.0, 20.5, 1.3, l.c.ink)
+    let x = if l.hover is .Quit { l.c.on_blood } else { l.c.ink }
+    k.line(W - 32.0, 15.0, W - 22.0, 25.0, 1.3, x)
+    k.line(W - 22.0, 15.0, W - 32.0, 25.0, 1.3, x)
+}
+
+priv fn processor(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vitals.win.Gdip } {
+    k.text("Processor", 32.0, 150.0, 140.0, 14.0, .Regular, l.c.soft, .Left)
+    k.text("${vitals.story.whole(l.cpu)}%", 32.0, 166.0, 150.0, 56.0, .Light, l.c.ink, .Left)
+    k.text("Memory", 190.0, 150.0, 140.0, 14.0, .Regular, l.c.soft, .Left)
+    k.text("${vitals.story.whole(l.memory)}%", 190.0, 166.0, 150.0, 56.0, .Light, l.c.blood, .Left)
+    k.text("Each processor core", 340.0, 150.0, 142.0, 14.0, .Regular, l.c.soft, .Right)
+    let n = l.cores.len()
+    if n == 0 { return }
+    let step = 142.0 / n.to_f32()
+    let bar = std.num.max(step - 3.0, 1.0)
+    for i in 0..n {
+        let x = 340.0 + step * i.to_f32() + (step - bar)
+        let h = std.num.max(l.cores[i] / 100.0 * 44.0, 1.5)
+        k.rect(x, 176.0, bar, 44.0, l.c.rule)
+        k.rect(x, 220.0 - h, bar, h, l.c.ink)
+    }
+    let _ = m
+}
+
+/// Drawn like heart-monitor paper: ink is the processor, red is memory.
+priv fn chart(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vitals.win.Gdip } {
+    let caption = "Last 5 minutes. Point at the chart to see what was running."
+    let at: Option<u64> = .None
+    if l.hover is .Chart(i) && i < m.history.len() {
+        let h = m.history[i]
+        let when = vitals.story.ago(m.history.len() - 1 - i)
+        let who = if l.hide { "" } else { m.names[h.busiest.to_u64()].clone() }
+        caption = if who.is_empty() { "$when: processor ${vitals.story.whole(h.cpu)}%" } else {
+            "$when: processor ${vitals.story.whole(h.cpu)}%, mostly $who (${vitals.story.whole(h.busiest_cpu)}%)"
+        }
+        at = .Some(i)
+    }
+    k.text(caption, CHART_X, 254.0, CHART_W, 14.0, .Regular, if at.is_some() { l.c.ink } else { l.c.soft }, .Left)
+    k.fill(CHART_X, CHART_Y, CHART_W, CHART_H, 4.0, 4.0, l.c.glass)
+    for i in 1..30u64 {
+        let x = CHART_X + CHART_W * i.to_f32() / 30.0
+        k.line(x, CHART_Y, x, CHART_Y + CHART_H, if i % 6 == 0 { 1.2 } else { 0.5 }, l.c.rule)
+    }
+    for i in 1..12u64 {
+        let y = CHART_Y + CHART_H * i.to_f32() / 12.0
+        k.line(CHART_X, y, CHART_X + CHART_W, y, if i % 6 == 0 { 1.2 } else { 0.5 }, l.c.rule)
+    }
+    let n = m.history.len()
+    let cpu: Vec<f32> = Vec.with_capacity(n * 2)
+    let mem: Vec<f32> = Vec.with_capacity(n * 2)
+    for i in 0..n {
+        let x = spot_x(n, i)
+        cpu.push(x)
+        cpu.push(level_y(m.history[i].cpu))
+        mem.push(x)
+        mem.push(level_y(m.history[i].memory))
+    }
+    k.trace(mem, 1.8, l.c.blood)
+    k.trace(cpu, 1.6, l.c.ink)
+    if at is .Some(i) {
+        let x = spot_x(n, i)
+        k.line(x, CHART_Y, x, CHART_Y + CHART_H, 1.0, l.c.soft)
+        k.dot(x, level_y(m.history[i].memory), 3.5, l.c.blood)
+        k.dot(x, level_y(m.history[i].cpu), 3.5, l.c.ink)
+    } else if n > 0 {
+        k.dot(spot_x(n, n - 1), level_y(m.history[n - 1].memory), 3.0, l.c.blood)
+        k.dot(spot_x(n, n - 1), level_y(m.history[n - 1].cpu), 3.0, l.c.ink)
+    }
+}
+
+priv fn spot_x(n: u64, i: u64) -> f32 { CHART_X + CHART_W - 5.0 - (CHART_W - 10.0) * (n - 1 - i).to_f32() / (vitals.meter.KEEP - 1).to_f32() }
+priv fn level_y(p: f32) -> f32 { CHART_Y + CHART_H - 5.0 - (CHART_H - 10.0) * p / 100.0 }
+
+priv fn footer(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vitals.win.Gdip } {
+    let y: f32 = 486.0
+    reading(mut k, l.c, 32.0, y, "Space left on C:", vitals.story.size(m.disk_free))
+    reading(mut k, l.c, 190.0, y, "Internet, down / up", vitals.story.pair(m.down, m.up))
+    reading(mut k, l.c, 340.0, y, "Graphics", if m.gpu is .Some(g) { "${vitals.story.whole(g)}%" } else { "No reading" })
+    let y2: f32 = 546.0
+    let power = if m.power.percent > 100 { "Mains only" } else if m.power.ac == 1 { "${m.power.percent}%, plugged in" } else { "${m.power.percent}%" }
+    reading(mut k, l.c, 32.0, y2, "Battery", power)
+    reading(mut k, l.c, 190.0, y2, "Since last restart", vitals.story.span(m.uptime))
+    reading(mut k, l.c, 340.0, y2, "Vitals itself uses", vitals.story.size(m.mine))
+}
+
+priv fn reading(mut k: vitals.paint.Kit, c: Palette, x: f32, y: f32, name: str, value: str) needs { vitals.win.Gdip } {
+    k.text(name, x, y, 146.0, 13.0, .Regular, c.soft, .Left)
+    k.text(value, x, y + 18.0, 146.0, 18.0, .Regular, c.ink, .Left)
+}
+
+priv fn is_lit(m: vitals.meter.Meter, l: Look, i: u64) -> bool {
+    if l.hover is .App(h) { return h == i }
+    if l.picked is .Some(p) { return i < m.apps.len() && m.apps[i].exe == p }
+    false
+}
+
+priv fn vial(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vitals.win.Gdip } {
+    let any = l.hover is .App(_) || l.picked.is_some()
+    k.clip(VIAL_X, VIAL_Y, VIAL_W, VIAL_H, 4.0, 38.0)
+    k.rect(VIAL_X, VIAL_Y, VIAL_W, VIAL_H, l.c.glass)
+    let bottom = VIAL_Y + VIAL_H
+    let y = bottom - VIAL_H * l.memory / 100.0
+    let shown = std.num.min(std.num.min(m.apps.len(), ROWS), l.levels.len())
+    let top_y = y
+    for i in 0..shown {
+        let h = l.levels[i] * VIAL_H
+        let color = if any && !is_lit(m, l, i) { (l.c.layers[i] & 0x00FFFFFF) | 0x66000000 } else { l.c.layers[i] }
+        k.rect(VIAL_X, y, VIAL_W, h, color)
+        if is_lit(m, l, i) || !any {
+            // A thread from the layer to its row in the list.
+            let from = y + h / 2.0
+            let to = LIST_Y + ROW_H * i.to_f32() + 14.0
+            k.unclip()
+            let ink = if any { l.c.ink } else { l.c.thread }
+            k.trace([VIAL_X + VIAL_W + 3.0, from, VIAL_X + VIAL_W + 9.0, from, LIST_X - 20.0, to, LIST_X - 12.0, to], if any { 1.4 } else { 0.8 }, ink)
+            k.clip(VIAL_X, VIAL_Y, VIAL_W, VIAL_H, 4.0, 38.0)
+        }
+        y += h
+    }
+    if y < bottom { k.rect(VIAL_X, y, VIAL_W, bottom - y, if any { (l.c.plasma & 0x00FFFFFF) | 0x66000000 } else { l.c.plasma }) }
+    k.rect(VIAL_X, top_y, VIAL_W, 2.0, 0x55FFFFFF)
+    k.rect(VIAL_X + 9.0, VIAL_Y, 5.0, VIAL_H, 0x33FFFFFF)
+    k.unclip()
+    k.outline(VIAL_X, VIAL_Y, VIAL_W, VIAL_H, 4.0, 38.0, 1.6, l.c.ink)
+    k.fill(VIAL_X - 5.0, VIAL_Y - 6.0, VIAL_W + 10.0, 8.0, 3.0, 3.0, l.c.ink)
+    let free = m.total - m.used
+    if top_y - VIAL_Y > 26.0 { k.text("${vitals.story.size(free)} free", VIAL_X, VIAL_Y + 6.0, VIAL_W, 12.0, .Regular, l.c.soft, .Center) }
+    if bottom - y > 60.0 {
+        k.text("Windows", VIAL_X, bottom - 50.0, VIAL_W, 12.0, .Regular, if any { l.c.ink } else { l.c.on_plasma }, .Center)
+        k.text("and others", VIAL_X, bottom - 35.0, VIAL_W, 12.0, .Regular, if any { l.c.ink } else { l.c.on_plasma }, .Center)
+    }
+}
+
+priv fn list(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vitals.win.Gdip } {
+    for i in 0..std.num.min(m.apps.len(), ROWS) {
+        let a = m.apps[i]
+        let y = LIST_Y + ROW_H * i.to_f32()
+        if is_lit(m, l, i) { k.fill(LIST_X - 10.0, y, LIST_W + 20.0, ROW_H - 2.0, 6.0, 6.0, l.c.glass) }
+        k.rect(LIST_X, y + 8.0, 4.0, 24.0, l.c.layers[i])
+        k.text(shown_name(m, l, i), LIST_X + 14.0, y + 4.0, 172.0, 15.0, .Regular, l.c.ink, .Left)
+        k.text(vitals.story.size(a.memory), LIST_X + 180.0, y + 4.0, LIST_W - 180.0, 15.0, .Strong, l.c.ink, .Right)
+        let many = if a.count == 1 { "" } else { "${a.count} parts, " }
+        let doing = if a.quiet >= 60 { "quiet for ${vitals.story.lasting(a.quiet)}" } else { "processor ${vitals.story.whole(a.cpu)}%" }
+        k.text("$many$doing", LIST_X + 14.0, y + 22.0, 160.0, 12.0, .Regular, l.c.soft, .Left)
+        if a.grown >= 50 * 1048576 {
+            k.text("up ${vitals.story.size(a.grown.to_u64())}", LIST_X + 164.0, y + 22.0, LIST_W - 164.0, 12.0, .Regular, l.c.blood, .Right)
+        }
+    }
+}
+
+priv fn panel(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vitals.win.Gdip } {
+    k.line(LIST_X, PANEL_Y - 7.0, LIST_X + LIST_W, PANEL_Y - 7.0, 1.0, l.c.rule)
+    if !l.note.is_empty() {
+        k.text(l.note, LIST_X, PANEL_Y + 4.0, LIST_W, 14.0, .Regular, l.c.ink, .Left)
+        return
+    }
+    if l.hover is .Rest {
+        k.text("Windows, small apps and shared", LIST_X, PANEL_Y + 4.0, LIST_W, 14.0, .Regular, l.c.ink, .Left)
+        k.text("memory. ${vitals.story.size(m.squeezed)} of it is idle apps'", LIST_X, PANEL_Y + 23.0, LIST_W, 14.0, .Regular, l.c.ink, .Left)
+        k.text("memory, squeezed to save room.", LIST_X, PANEL_Y + 42.0, LIST_W, 14.0, .Regular, l.c.ink, .Left)
+        return
+    }
+    let i = find(m, l)
+    let .Some(at) = i else {
+        k.text("Click an app to see what", LIST_X, PANEL_Y + 4.0, LIST_W, 14.0, .Regular, l.c.soft, .Left)
+        k.text("closing it would free up.", LIST_X, PANEL_Y + 23.0, LIST_W, 14.0, .Regular, l.c.soft, .Left)
+        return
+    }
+    let a = m.apps[at]
+    let after = vitals.story.percent(m.used - std.num.min(m.used, a.memory), m.total)
+    k.text(shown_name(m, l, at), LIST_X, PANEL_Y + 2.0, LIST_W, 15.0, .Strong, l.c.ink, .Left)
+    k.text("Without it: memory ${vitals.story.percent(m.used, m.total)}% to ${after}%", LIST_X, PANEL_Y + 24.0, LIST_W, 14.0, .Regular, l.c.ink, .Left)
+    if l.can_close {
+        let lit = l.hover is .Close
+        let fill = if l.armed { l.c.blood } else if lit { l.c.soft } else { l.c.ink }
+        k.fill(LIST_X, PANEL_Y + 56.0, LIST_W, 36.0, 6.0, 6.0, fill)
+        k.text(if l.armed { "Click again to close it" } else { "Close this app" }, LIST_X, PANEL_Y + 65.0, LIST_W, 15.0, .Strong, if l.armed { l.c.on_blood } else { l.c.on_ink }, .Center)
+    } else {
+        k.text("It has no window to close, so it is", LIST_X, PANEL_Y + 54.0, LIST_W, 13.0, .Regular, l.c.soft, .Left)
+        k.text("best left to run in the background.", LIST_X, PANEL_Y + 71.0, LIST_W, 13.0, .Regular, l.c.soft, .Left)
+    }
+}
+
+/// Where the picked app sits in the list of apps now.
+pub fn find(m: vitals.meter.Meter, l: Look) -> Option<u64> {
+    let .Some(p) = l.picked else { return .None }
+    for i in 0..m.apps.len() { if m.apps[i].exe == p { return .Some(i) } }
+    .None
+}
+
+/// The small floating strip: three numbers and the vial lying on its side.
+priv fn strip(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vitals.win.Gdip } {
+    let gpu = if m.gpu is .Some(g) { "${vitals.story.whole(g)}%" } else { "-" }
+    k.text("Processor", 18.0, 11.0, 86.0, 12.0, .Regular, l.c.soft, .Left)
+    k.text("${vitals.story.whole(l.cpu)}%", 18.0, 25.0, 86.0, 28.0, .Light, l.c.ink, .Left)
+    k.text("Memory", 110.0, 11.0, 86.0, 12.0, .Regular, l.c.soft, .Left)
+    k.text("${vitals.story.whole(l.memory)}%", 110.0, 25.0, 86.0, 28.0, .Light, l.c.blood, .Left)
+    k.text("Graphics", 202.0, 11.0, 86.0, 12.0, .Regular, l.c.soft, .Left)
+    k.text(gpu, 202.0, 25.0, 86.0, 28.0, .Light, l.c.ink, .Left)
+    let x: f32 = 18.0
+    let end = 18.0 + 264.0 * l.memory / 100.0
+    k.clip(18.0, 70.0, 264.0, 18.0, 9.0, 9.0)
+    k.rect(18.0, 70.0, 264.0, 18.0, l.c.glass)
+    for i in 0..std.num.min(l.levels.len(), ROWS) {
+        let wide = l.levels[i] * 264.0
+        k.rect(x, 70.0, wide, 18.0, l.c.layers[i])
+        x += wide
+    }
+    if x < end { k.rect(x, 70.0, end - x, 18.0, l.c.plasma) }
+    k.unclip()
+    k.outline(18.0, 70.0, 264.0, 18.0, 9.0, 9.0, 1.4, l.c.ink)
+}

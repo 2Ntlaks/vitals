@@ -1,0 +1,126 @@
+/// Says what the numbers mean, in plain words.
+namespace vitals.story
+
+const MB: u64 = 1048576
+const GB: u64 = 1073741824
+
+pub struct Facts {
+    pub cpu: f32 = 0.0
+    pub total: u64 = 0
+    pub used: u64 = 0
+    pub top_name: str = ""
+    pub top_memory: u64 = 0
+    pub busy_name: str = ""
+    pub busy_cpu: f32 = 0.0
+    pub grown_name: str = ""
+    pub grown: i64 = 0
+    pub minutes: u64 = 0
+    pub quiet_name: str = ""
+    pub quiet_memory: u64 = 0
+    pub quiet: u64 = 0
+    pub battery: Option<u64> = .None
+}
+
+pub struct Verdict { pub head: str, pub detail: str, pub alarm: bool = false }
+
+pub fn verdict(f: Facts) -> Verdict {
+    let mem = percent(f.used, f.total)
+    let after = percent(f.used - std.num.min(f.used, f.top_memory), f.total)
+    let holds = if !f.quiet_name.is_empty() { "${f.quiet_name} has been quiet for ${lasting(f.quiet)}. Closing it would free about ${size(f.quiet_memory)}." } else { "${f.top_name} holds the most, ${size(f.top_memory)}. Without it, memory would drop from ${mem}% to ${after}%." }
+    if mem >= 90 { return Verdict { head: "Memory is almost full.", detail: holds, alarm: true } }
+    if f.cpu >= 80.0 {
+        return Verdict {
+            head: "Your processor is working flat out."
+            detail: "${f.busy_name} is the busiest, using ${whole(f.busy_cpu)}% of it."
+            alarm: true
+        }
+    }
+    if f.battery is .Some(left) && left <= 20 {
+        return Verdict { head: "Battery is down to ${left}%.", detail: "Plug in soon. ${f.busy_name} is using the processor most right now.", alarm: true }
+    }
+    if f.grown >= 500 * 1048576 && f.minutes >= 1 {
+        return Verdict {
+            head: "${f.grown_name} keeps growing."
+            detail: "It has taken ${size(f.grown.to_u64())} more memory in ${f.minutes} min. Closing and reopening it usually frees that."
+        }
+    }
+    if mem >= 75 { return Verdict { head: "Memory is getting tight.", detail: holds } }
+    if f.cpu >= 40.0 {
+        return Verdict { head: "Busy, but coping.", detail: "${f.busy_name} is doing most of the work, ${whole(f.busy_cpu)}% of the processor." }
+    }
+    Verdict { head: "All calm.", detail: "Nothing needs your attention. ${f.top_name} holds the most memory, ${size(f.top_memory)}." }
+}
+
+pub fn percent(part: u64, all: u64) -> u64 { if all == 0 { 0 } else { (part * 100 + all / 2) / all } }
+
+pub fn whole(x: f32) -> u64 { (x + 0.5).to_u64() }
+
+/// `3.1 GB`, `840 MB`.
+pub fn size(bytes: u64) -> str {
+    if bytes >= 1000 * MB {
+        let tenths = (bytes * 10 + GB / 2) / GB
+        "${tenths / 10}.${tenths % 10} GB"
+    } else {
+        "${(bytes + MB / 2) / MB} MB"
+    }
+}
+
+/// Download and upload in one unit: `6.3 / 0.1 MB/s`, `8 / 0 KB/s`.
+pub fn pair(down: u64, up: u64) -> str {
+    if std.num.max(down, up) >= 1000000 { "${tenths(down)} / ${tenths(up)} MB/s" } else { "${(down + 500) / 1000} / ${(up + 500) / 1000} KB/s" }
+}
+
+priv fn tenths(bytes: u64) -> str {
+    let n = (bytes + 50000) / 100000
+    "${n / 10}.${n % 10}"
+}
+
+/// `2 d 4 h`, `3 h 12 min`.
+pub fn span(ms: u64) -> str {
+    let min = ms / 60000
+    if min >= 1440 { "${min / 1440} d ${min % 1440 / 60} h" } else if min >= 60 { "${min / 60} h ${min % 60} min" } else { "$min min" }
+}
+
+pub fn ago(s: u64) -> str {
+    if s == 0 { "Now" } else if s < 60 { "$s s ago" } else { "${s / 60} min ${s % 60} s ago" }
+}
+
+/// Names for programs whose own description would puzzle most people.
+pub fn known(exe: str) -> Option<str> {
+    let name = match exe {
+        "svchost" => "Windows services"
+        "system" => "Windows core"
+        "registry" => "Windows registry"
+        "memcompression" | "memory compression" => "Compressed memory"
+        "explorer" => "Desktop and File Explorer"
+        "dwm" => "Windows display"
+        "msmpeng" => "Windows Security"
+        "msedgewebview2" => "Web pages inside apps"
+        "searchhost" | "searchindexer" => "Windows Search"
+        "vitals" => "Vitals (this app)"
+        _ => return .None
+    }
+    .Some(name)
+}
+
+/// Parts of Windows itself. Closing the desktop's window would open the shut-down dialog.
+pub fn is_shell(exe: str) -> bool {
+    match exe {
+        "explorer" | "applicationframehost" | "shellexperiencehost" | "startmenuexperiencehost" | "searchhost" | "textinputhost" | "dwm" | "system" => true
+        _ => false
+    }
+}
+
+/// Everything that belongs to Windows and that nobody should try to close.
+pub fn is_windows(exe: str) -> bool {
+    if exe.ends_with("compression") { return true }
+    match exe {
+        "svchost" | "registry" | "secure system" | "csrss" | "wininit" | "winlogon" | "services" | "lsass" | "lsaiso" | "smss" | "msmpeng" | "nissrv" | "searchindexer" | "sihost" | "taskhostw" | "runtimebroker" | "ctfmon" | "conhost" | "fontdrvhost" | "audiodg" | "wmiprvse" | "dllhost" | "spoolsv" | "wudfhost" | "securityhealthservice" | "backgroundtaskhost" => true
+        _ => is_shell(exe)
+    }
+}
+
+/// `45 s`, `4 min`, `2 h`.
+pub fn lasting(s: u64) -> str {
+    if s < 60 { "$s s" } else if s < 7200 { "${s / 60} min" } else { "${s / 3600} h" }
+}

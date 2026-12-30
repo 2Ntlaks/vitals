@@ -1,0 +1,301 @@
+/// Takes one reading of the machine per second and remembers the last five minutes.
+namespace vitals.meter
+
+pub const KEEP: u64 = 300
+
+@derive(Copy)
+pub struct Moment { pub cpu: f32, pub memory: f32, pub busiest: u32, pub busiest_cpu: f32 }
+
+pub struct Meter {
+    pub apps: Vec<vitals.scan.App> = []
+    pub system: Vec<vitals.scan.App> = []
+    pub history: Vec<Moment> = []
+    pub names: Vec<str> = []
+    pub cores: Vec<f32> = []
+    pub cpu: f32 = 0.0
+    pub total: u64 = 0
+    pub used: u64 = 0
+    pub disk_free: u64 = 0
+    pub disk_total: u64 = 0
+    pub down: u64 = 0
+    pub up: u64 = 0
+    pub power: vitals.win.Power = vitals.win.Power {}
+    pub uptime: u64 = 0
+    pub started: u64 = 0
+    pub mine: u64 = 0
+    pub squeezed: u64 = 0
+    pub mine_cpu: f32 = 0.0
+    /// Busiest graphics engine, or `.None` where Windows offers no figure.
+    pub gpu: Option<f32> = .None
+    /// The program worth closing first, chosen by the window code.
+    pub suggest: Option<str> = .None
+    priv ticks: u64 = 0
+    priv gpu_query: u64 = 0
+    priv gpu_counter: u64 = 0
+    priv gpu_tried: bool = false
+    priv last_work: Map<str, u64> = Map.new()
+    priv recent: Map<str, f32> = Map.new()
+    priv last_cores: Vec<vitals.scan.Core> = []
+    priv last_busy: Map<u64, u64> = Map.new()
+    priv last_down: u64 = 0
+    priv last_up: u64 = 0
+    priv last_ns: u64 = 0
+    priv titles: Map<str, str> = Map.new()
+    priv first_memory: Map<str, u64> = Map.new()
+}
+
+pub fn Meter.new() -> Meter { Meter {} }
+
+/// `front` is the process whose window the person is using; it never counts as quiet.
+pub fn Meter.sample(mut m: Meter, front: u64) needs { vitals.win.Sys } {
+    let now = std.perf.now_ns()
+    let gap = if m.last_ns == 0 { 0.0 } else { (now - m.last_ns).to_f64() / 1000000000.0 }
+    m.last_ns = now
+    m.uptime = vitals.win.Sys.uptime()
+    if m.started == 0 { m.started = m.uptime }
+
+    let mem = vitals.win.MemStatus {}
+    if vitals.win.Sys.memory(mut mem) != 0 {
+        m.total = mem.total
+        m.used = mem.total - std.num.min(mem.total, mem.avail)
+    }
+    m.read_cores()
+    m.read_apps(gap, front)
+    // Opening the counters takes a moment, so it waits until the window is up.
+    // Its counter list is long, so every third second is plenty.
+    if gap > 0.0 && m.ticks % 3 == 1 { m.read_gpu() }
+    m.ticks += 1
+    m.read_net(gap)
+    let _ = vitals.win.Sys.power(mut m.power)
+    let mine: u64 = 0
+    let all: u64 = 0
+    let free: u64 = 0
+    if vitals.win.Sys.disk(vitals.win.wide("C:\\"), mut mine, mut all, mut free) != 0 {
+        m.disk_free = free
+        m.disk_total = all
+    }
+    if gap > 0.0 { m.remember() }
+}
+
+/// Asks Windows for one of its system tables. Returns its bytes and the address they were written to.
+priv fn table(class: i32, room: u64) -> Option<(Vec<u8>, u64)> needs { vitals.win.Sys } {
+    let size = room
+    for _ in 0..3u64 {
+        let at = vitals.win.Sys.reserve(0, size, 0x3000, 4)
+        if at == 0 { return .None }
+        defer free(at)
+        let need: u32 = 0
+        if vitals.win.Sys.query(class, at, size.to_u32(), mut need) == 0 {
+            let raw: Vec<u8> = Vec.filled(need.to_u64(), 0)
+            vitals.win.Sys.copy(mut raw, at, need.to_u64())
+            return .Some((move raw, at))
+        }
+        // The table outgrew the space: make room and ask again.
+        size = need.to_u64() + 262144
+    }
+    .None
+}
+
+priv fn free(at: u64) needs { vitals.win.Sys } { let _ = vitals.win.Sys.unreserve(at, 0, 0x8000) }
+
+priv fn Meter.read_cores(mut m: Meter) needs { vitals.win.Sys } {
+    let .Some(got) = table(8, 48 * 256) else { return }
+    let next = vitals.scan.cores(got.0, got.0.len() / 48)
+    if m.last_cores.len() == next.len() {
+        m.cores.clear()
+        let sum: f32 = 0.0
+        for i in 0..next.len() {
+            let b = vitals.scan.busy(m.last_cores[i], next[i])
+            sum += b
+            m.cores.push(b)
+        }
+        m.cpu = sum / std.num.max(next.len(), 1).to_f32()
+    }
+    m.last_cores = next
+}
+
+priv fn Meter.read_apps(mut m: Meter, gap: f64, front: u64) needs { vitals.win.Sys } {
+    let .Some(got) = table(5, 1048576) else { return }
+    let procs = vitals.scan.processes(got.0, got.1)
+    let span = gap * 10000000.0 * std.num.max(m.last_cores.len(), 1).to_f64()
+    let apps = vitals.scan.apps(procs, m.last_busy, span)
+    // Parts of Windows belong to the bottom layer of the vial, not to the list of apps.
+    m.squeezed = 0
+    for a in apps { if a.exe.starts_with("mem") && a.exe.ends_with("compression") { m.squeezed = a.memory } }
+    m.last_busy.clear()
+    for p in procs { m.last_busy.insert(p.key(), p.busy) }
+    let me = vitals.win.Sys.my_pid().to_u64()
+    for p in procs { if p.pid == me { m.mine = p.memory } }
+    for i in 0..apps.len() {
+        let first = match m.first_memory.lookup(apps[i].exe) {
+            .Some(b) => b
+            .None => {
+                m.first_memory.insert(apps[i].exe.clone(), apps[i].memory)
+                apps[i].memory
+            }
+        }
+        apps[i].grown = apps[i].memory.to_i64() - first.to_i64()
+        if i < 12 || apps[i].cpu > 1.0 {
+            apps[i].title = m.title_of(apps[i].exe, apps[i].pids[0])
+        } else {
+            apps[i].title = apps[i].exe.clone()
+        }
+        // Judge by a smoothed figure, so one background blip does not count as work.
+        let recent = vitals.scan.smooth(m.recent.lookup(apps[i].exe) ?? 0.0, apps[i].cpu)
+        m.recent.insert(apps[i].exe.clone(), recent)
+        let working = recent >= vitals.scan.WORKING || apps[i].pids.contains(front)
+        let since = m.last_work.lookup(apps[i].exe)
+        if working || since.is_none() { m.last_work.insert(apps[i].exe.clone(), m.uptime) }
+        if !working && since is .Some(t) { apps[i].quiet = (m.uptime - t) / 1000 }
+        if apps[i].exe == "vitals" { m.mine_cpu = apps[i].cpu }
+    }
+    m.system.clear()
+    m.apps.clear()
+    for a in move apps { if vitals.story.is_windows(a.exe) { m.system.push(move a) } else { m.apps.push(move a) } }
+}
+
+priv fn Meter.read_gpu(mut m: Meter) needs { vitals.win.Sys } {
+    if !m.gpu_tried {
+        m.gpu_tried = true
+        if vitals.win.Sys.pdh_open(0, 0, mut m.gpu_query) != 0 { m.gpu_query = 0; return }
+        if vitals.win.Sys.pdh_add(m.gpu_query, vitals.win.wide("\\GPU Engine(*)\\Utilization Percentage"), 0, mut m.gpu_counter) != 0 { m.gpu_query = 0; return }
+    }
+    if m.gpu_query == 0 || vitals.win.Sys.pdh_collect(m.gpu_query) != 0 { return }
+    let size: u32 = 0
+    let count: u32 = 0
+    let _ = vitals.win.Sys.pdh_read(m.gpu_counter, 0x200, mut size, mut count, 0)
+    if size == 0 { return }
+    let at = vitals.win.Sys.reserve(0, size.to_u64(), 0x3000, 4)
+    if at == 0 { return }
+    defer free(at)
+    let room = size.to_u64()
+    if vitals.win.Sys.pdh_read(m.gpu_counter, 0x200, mut size, mut count, at) != 0 { return }
+    let raw: Vec<u8> = Vec.filled(room, 0)
+    vitals.win.Sys.copy(mut raw, at, room)
+    m.gpu = .Some(vitals.scan.graphics(vitals.scan.engines(raw, at, count.to_u64())))
+}
+
+/// Whether Windows is set to dark apps.
+pub fn prefers_dark() -> bool needs { vitals.win.Sys } {
+    let light: u32 = 1
+    let size: u32 = 4
+    let _ = vitals.win.Sys.setting(0xFFFFFFFF80000001, vitals.win.wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), vitals.win.wide("AppsUseLightTheme"), 0x10, 0, mut light, mut size)
+    light == 0
+}
+
+priv fn Meter.read_net(mut m: Meter, gap: f64) needs { vitals.win.Sys } {
+    let table: u64 = 0
+    if vitals.win.Sys.net_table(mut table) != 0 || table == 0 { return }
+    let head: Vec<u8> = Vec.filled(8, 0)
+    vitals.win.Sys.copy(mut head, table, 8)
+    let rows = std.num.min(std.bytes.load_u32_le(head, 0).to_u64(), 512)
+    let raw: Vec<u8> = Vec.filled(rows * 1352, 0)
+    vitals.win.Sys.copy(mut raw, table + 8, rows * 1352)
+    vitals.win.Sys.net_free(table)
+    let next = vitals.scan.traffic(raw)
+    if gap > 0.0 && next.0 >= m.last_down && next.1 >= m.last_up {
+        m.down = ((next.0 - m.last_down).to_f64() / gap).to_u64()
+        m.up = ((next.1 - m.last_up).to_f64() / gap).to_u64()
+    }
+    m.last_down = next.0
+    m.last_up = next.1
+}
+
+/// Name and share of whatever uses the processor most right now, not counting Vitals.
+pub fn Meter.busiest(m: Meter) -> (str, f32) {
+    let name: str = ""
+    let top: f32 = 0.0
+    for a in m.apps { if a.cpu > top && a.exe != "vitals" { top = a.cpu; name = a.title.clone() } }
+    for a in m.system { if a.cpu > top { top = a.cpu; name = a.title.clone() } }
+    (move name, top)
+}
+
+priv fn Meter.remember(mut m: Meter) {
+    let (name, top) = m.busiest()
+    let id = m.names.len()
+    for i in 0..m.names.len() { if m.names[i] == name { id = i } }
+    if id == m.names.len() { m.names.push(name) }
+    if m.history.len() >= KEEP { let _ = m.history.try_remove(0) }
+    m.history.push(Moment {
+        cpu: m.cpu
+        memory: (m.used.to_f64() * 100.0 / std.num.max(m.total, 1).to_f64()).to_f32()
+        busiest: id.to_u32()
+        busiest_cpu: top
+    })
+}
+
+pub fn Meter.facts(m: Meter) -> vitals.story.Facts {
+    let f = vitals.story.Facts { cpu: m.cpu, total: m.total, used: m.used, minutes: (m.uptime - m.started) / 60000 }
+    // A single one-second spike should not change the headline: average the last five readings.
+    let n = std.num.min(m.history.len(), 5)
+    if n > 0 {
+        let sum: f32 = 0.0
+        for i in (m.history.len() - n)..m.history.len() { sum += m.history[i].cpu }
+        f.cpu = sum / n.to_f32()
+    }
+    if m.apps.len() > 0 {
+        f.top_name = m.apps[0].title.clone()
+        f.top_memory = m.apps[0].memory
+    }
+    let (name, top) = m.busiest()
+    f.busy_name = name
+    f.busy_cpu = top
+    if m.suggest is .Some(exe) {
+        for a in m.apps {
+            if a.exe == exe {
+                f.quiet_name = a.title.clone()
+                f.quiet_memory = a.memory
+                f.quiet = a.quiet
+            }
+        }
+    }
+    for a in m.apps {
+        if a.grown > f.grown {
+            f.grown = a.grown
+            f.grown_name = a.title.clone()
+        }
+    }
+    if m.power.ac == 0 && m.power.percent <= 100 { f.battery = .Some(m.power.percent.to_u64()) }
+    f
+}
+
+/// A readable name: our own note, else the description inside the program file, else its file name.
+priv fn Meter.title_of(mut m: Meter, exe: str, pid: u64) -> str needs { vitals.win.Sys } {
+    if m.titles.lookup(exe) is .Some(t) { return t }
+    let title = if vitals.story.known(exe) is .Some(t) { t } else { described(pid) ?? exe.clone() }
+    m.titles.insert(exe.clone(), title.clone())
+    title
+}
+
+priv fn described(pid: u64) -> Option<str> needs { vitals.win.Sys } {
+    let h = vitals.win.Sys.open_process(0x1000, 0, pid.to_u32())
+    if h == 0 { return .None }
+    let path: Vec<u16> = Vec.filled(1024, 0)
+    let len: u32 = 1023
+    let ok = vitals.win.Sys.process_path(h, 0, mut path, mut len)
+    let _ = vitals.win.Sys.close_handle(h)
+    if ok == 0 { return .None }
+    let zero: u32 = 0
+    let size = vitals.win.Sys.version_size(path, mut zero)
+    if size < 4 { return .None }
+    let block: Vec<u8> = Vec.filled(size.to_u64(), 0)
+    if vitals.win.Sys.version_read(path, 0, size, mut block) == 0 { return .None }
+    let at: u64 = 0
+    let n: u32 = 0
+    if vitals.win.Sys.version_find(block, vitals.win.wide("\\VarFileInfo\\Translation"), mut at, mut n) == 0 || n < 4 { return .None }
+    let lang: Vec<u8> = Vec.filled(4, 0)
+    vitals.win.Sys.copy(mut lang, at, 4)
+    let key = "\\StringFileInfo\\${hex4(vitals.win.unit(lang, 0))}${hex4(vitals.win.unit(lang, 2))}\\FileDescription"
+    if vitals.win.Sys.version_find(block, vitals.win.wide(key), mut at, mut n) == 0 || n < 2 { return .None }
+    let text: Vec<u8> = Vec.filled(n.to_u64() * 2, 0)
+    vitals.win.Sys.copy(mut text, at, n.to_u64() * 2)
+    let title = vitals.win.narrow(text, 0, n.to_u64()).trim().clone()
+    if title.is_empty() { .None } else { .Some(title) }
+}
+
+priv fn hex4(x: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(4)
+    for i in 0..4u32 { out.push_byte(digits.byte(((x >> (12 - i * 4)) & 15).to_u64())) }
+    out.to_str() ?? "0000"
+}

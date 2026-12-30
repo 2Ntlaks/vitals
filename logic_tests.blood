@@ -1,0 +1,116 @@
+namespace vitals.tests
+
+fn record(next: u32, name: str, pid: u64, memory: u64, busy: u64, base: u64) -> Vec<u8> {
+    let w = vitals.win.wide(name)
+    let raw: Vec<u8> = Vec.filled(256 + 80, 0)
+    raw.put_u32_le(0, next)
+    raw.put_u32_le(4, 1)
+    raw.put_u64_le(8, memory)
+    raw.put_u64_le(32, 7)
+    raw.put_u64_le(40, busy)
+    raw[56] = ((w.len() - 1) * 2).to_u8()
+    raw.put_u64_le(80, pid)
+    // The name sits after a gap, as it does on recent Windows builds.
+    raw.put_u64_le(64, base + 336)
+    for u in w {
+        raw.push((u & 0xFF).to_u8())
+        raw.push((u >> 8).to_u8())
+    }
+    raw
+}
+
+test "process table is read, idle skipped, and same programs are added up" {
+    let first = record(0, "", 0, 0, 999, 5000)
+    first.put_u32_le(0, first.len().to_u32())
+    let second = record(0, "Chrome.exe", 10, 300, 50, 5000 + first.len())
+    second.put_u32_le(0, second.len().to_u32())
+    let third = record(0, "chrome.exe", 11, 200, 80, 5000 + first.len() + second.len())
+    for b in second { first.push(b) }
+    for b in third { first.push(b) }
+    let procs = vitals.scan.processes(first, 5000)
+    assert procs.len() == 2
+    assert procs[0].exe == "chrome"
+    let before: Map<u64, u64> = Map.new()
+    before.insert(procs[0].key(), 30)
+    let apps = vitals.scan.apps(procs, before, 200.0)
+    assert apps.len() == 1
+    assert apps[0].memory == 500 && apps[0].count == 2
+    // Only the process seen before counts: (50 - 30) / 200.
+    assert vitals.story.whole(apps[0].cpu) == 10
+}
+
+test "core load, including a counter that went backwards" {
+    let a = vitals.scan.Core { idle: 100, total: 200 }
+    assert vitals.story.whole(vitals.scan.busy(a, vitals.scan.Core { idle: 125, total: 300 })) == 75
+    assert vitals.scan.busy(a, a) == 0.0
+    assert vitals.scan.busy(a, vitals.scan.Core { idle: 50, total: 300 }) == 0.0
+}
+
+test "text survives the trip to UTF-16 and back" {
+    let raw: Vec<u8> = []
+    for u in vitals.win.wide("Zoë 🩸 日本") {
+        raw.push((u & 0xFF).to_u8())
+        raw.push((u >> 8).to_u8())
+    }
+    assert vitals.win.narrow(raw, 0, 40) == "Zoë 🩸 日本"
+    let broken: Vec<u8> = [0x00, 0xD8, 0x41, 0x00]
+    assert vitals.win.narrow(broken, 0, 2) == "?A"
+}
+
+test "sizes and times read naturally" {
+    assert vitals.story.size(3328599654) == "3.1 GB"
+    assert vitals.story.size(880803840) == "840 MB"
+    assert vitals.story.size(1070000000) == "1.0 GB"
+    assert vitals.story.span(11520000) == "3 h 12 min"
+    assert vitals.story.ago(130) == "2 min 10 s ago"
+}
+
+test "the headline picks the most pressing thing" {
+    let gb: u64 = 1073741824
+    let calm = vitals.story.Facts { total: 16 * gb, used: 6 * gb, top_name: "Chrome", top_memory: 2 * gb, cpu: 5.0 }
+    assert vitals.story.verdict(calm).head == "All calm."
+    let tight = vitals.story.Facts { total: 16 * gb, used: 13 * gb, top_name: "Chrome", top_memory: 3 * gb, cpu: 5.0 }
+    let v = vitals.story.verdict(tight)
+    assert v.head == "Memory is getting tight."
+    assert v.detail.contains("from 81% to 63%")
+    let full = vitals.story.Facts { total: 16 * gb, used: 15 * gb, cpu: 99.0 }
+    assert vitals.story.verdict(full).head == "Memory is almost full."
+    let hot = vitals.story.Facts { total: 16 * gb, used: 6 * gb, cpu: 91.0, busy_name: "Blender", busy_cpu: 80.0 }
+    assert vitals.story.verdict(hot).detail.contains("Blender")
+}
+
+test "Windows parts are kept apart from apps" {
+    assert vitals.story.is_windows("svchost") && vitals.story.is_windows("memcompression") && vitals.story.is_windows("memory compression")
+    assert !vitals.story.is_windows("chrome") && !vitals.story.is_windows("steam")
+}
+
+test "graphics use adds processes per engine and takes the busiest engine" {
+    let list: Vec<vitals.scan.Engine> = [
+        vitals.scan.Engine { name: "pid_1_luid_0_eng_0_engtype_3D", load: 20.0 },
+        vitals.scan.Engine { name: "pid_2_luid_0_eng_0_engtype_3D", load: 15.0 },
+        vitals.scan.Engine { name: "pid_1_luid_0_eng_1_engtype_Copy", load: 30.0 },
+    ]
+    assert vitals.story.whole(vitals.scan.graphics(list)) == 35
+    assert vitals.scan.graphics([]) == 0.0
+}
+
+test "a quiet app is suggested only when memory is short" {
+    let gb: u64 = 1073741824
+    let tight = vitals.story.Facts { total: 16 * gb, used: 13 * gb, top_name: "Chrome", top_memory: 3 * gb, quiet_name: "Edge", quiet_memory: gb, quiet: 300 }
+    assert vitals.story.verdict(tight).detail == "Edge has been quiet for 5 min. Closing it would free about 1.0 GB."
+    let calm = vitals.story.Facts { used: 6 * gb, ..tight }
+    assert vitals.story.verdict(calm).detail.contains("Chrome")
+}
+
+test "both internet speeds share one unit" {
+    assert vitals.story.pair(6300000, 80000) == "6.3 / 0.1 MB/s"
+    assert vitals.story.pair(8200, 400) == "8 / 0 KB/s"
+}
+
+test "one blip is not work, but steady use is" {
+    let blip = vitals.scan.smooth(0.0, 1.5)
+    assert blip < vitals.scan.WORKING
+    let steady: f32 = 0.0
+    for _ in 0..10u64 { steady = vitals.scan.smooth(steady, 1.0) }
+    assert steady > vitals.scan.WORKING
+}
