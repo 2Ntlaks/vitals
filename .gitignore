@@ -6,3 +6,4 @@
 *.exp
 *.o
 *.obj
+!vendor/osruntime.lib

@@ -21,7 +21,9 @@ Package {
             "Gdip*", "GdiplusStartup",
         ]
         windows: Link {
-            libs: ["user32", "gdi32", "gdiplus", "dwmapi", "ntdll", "iphlpapi", "version", "pdh", "advapi32"]
+            // vendor/osruntime.def explains the first one.
+            lib_dirs: ["vendor"]
+            libs: ["osruntime", "user32", "gdi32", "gdiplus", "dwmapi", "ntdll", "iphlpapi", "version", "pdh", "advapi32"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     } }

@@ -1,0 +1,13 @@
+; Seven small runtime functions, taken from the copy built into Windows 10 and 11
+; so that Vitals.exe does not need the Visual C++ Redistributable (VCRUNTIME140.dll).
+; osruntime.lib holds only these names. To rebuild it:
+;   llvm-dlltool -m i386:x86-64 -d vendor/osruntime.def -l vendor/osruntime.lib
+LIBRARY api-ms-win-crt-private-l1-1-0.dll
+EXPORTS
+    __C_specific_handler
+    __current_exception
+    __current_exception_context
+    memcmp
+    memcpy
+    memmove
+    memset

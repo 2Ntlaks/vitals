@@ -49,6 +49,14 @@ A monitor should not be the thing slowing you down.
 
 <sub>Release build on a Ryzen 7 PRO 250 (16 threads) with Windows 11, window open and pointer elsewhere. It animates while you point at it, which costs a little more.</sub>
 
+## Download
+
+Get **Vitals.exe** from the [latest release](https://github.com/2Ntlaks/vitals/releases/latest) and double-click it. There is nothing to install, and deleting the file removes it.
+
+- Needs 64-bit Windows 10 or 11 and a processor from about 2015 or later (one with AVX2).
+- The program is not code-signed, so Windows may show "Windows protected your PC" the first time. If you are happy to run it, choose **More info**, then **Run anyway**. If you would rather not, build it yourself below.
+- Each release lists the file's SHA-256, so you can check your copy with `Get-FileHash Vitals.exe`.
+
 ## Build it
 
 You need 64-bit Windows 10 or 11 and [Blood](https://github.com/anomalyco/blood) 0.0.26, with the Clang and Windows libraries its Windows guide asks for. Vitals has no other dependencies.
