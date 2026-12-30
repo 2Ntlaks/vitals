@@ -1,0 +1,46 @@
+/// Compare two actual system readings. A request can be cancelled in a save
+/// dialog, and an app can keep running after its windows close.
+namespace vitals.followup
+
+pub struct Watch {
+    priv exe: str = ""
+    priv before: u64 = 0
+    priv requested: u64 = 0
+    priv absent: Option<u64> = .None
+}
+
+pub fn Watch.new() -> Watch { Watch {} }
+
+pub fn Watch.cancel(mut w: Watch) { w.exe = "" }
+
+pub fn Watch.start(mut w: Watch, exe: str, m: vitals.meter.Meter, sent: u64) -> str {
+    w.cancel()
+    if sent == 0 { return "Could not send a close request." }
+    if !m.current { return "Close requested. No memory reading." }
+    w.exe = exe.clone()
+    w.before = vitals.story.percent(m.used, m.total)
+    w.requested = m.uptime
+    w.absent = .None
+    "Close requested. Checking memory."
+}
+
+/// Allow time to save, then wait for the entire group to stay gone for two
+/// seconds. Keep app names out of messages even if Hide names changes mid-wait.
+pub fn Watch.poll(mut w: Watch, m: vitals.meter.Meter) -> Option<str> {
+    if w.exe.is_empty() { return .None }
+    if m.uptime - w.requested >= 30000 {
+        w.cancel()
+        return .Some("Could not confirm the app closed.")
+    }
+    if !m.current { w.absent = .None; return .None }
+    for a in m.apps {
+        if a.exe == w.exe { w.absent = .None; return .None }
+    }
+    let .Some(since) = w.absent else { w.absent = .Some(m.uptime); return .None }
+    if m.uptime - since < 2000 { return .None }
+    let after = vitals.story.percent(m.used, m.total)
+    let free = vitals.story.size(m.total - m.used)
+    let change = if after == w.before { "still at ${after}%" } else { "${w.before}% to ${after}%" }
+    w.cancel()
+    .Some("App closed. Memory $change.\n$free available now.")
+}

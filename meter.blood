@@ -17,6 +17,8 @@ pub struct Meter {
     pub used: u64 = 0
     pub disk_free: u64 = 0
     pub disk_total: u64 = 0
+    /// Both memory and process readings succeeded on this tick.
+    pub current: bool = false
     pub down: u64 = 0
     pub up: u64 = 0
     pub power: vitals.win.Power = vitals.win.Power {}
@@ -55,12 +57,13 @@ pub fn Meter.sample(mut m: Meter, front: u64) needs { vitals.win.Sys } {
     if m.started == 0 { m.started = m.uptime }
 
     let mem = vitals.win.MemStatus {}
-    if vitals.win.Sys.memory(mut mem) != 0 {
+    m.current = vitals.win.Sys.memory(mut mem) != 0 && mem.total > 0
+    if m.current {
         m.total = mem.total
         m.used = mem.total - std.num.min(mem.total, mem.avail)
     }
     m.read_cores()
-    m.read_apps(gap, front)
+    if !m.read_apps(gap, front) { m.current = false }
     // Opening the counters takes a moment, so it waits until the window is up.
     // Its counter list is long, so every third second is plenty.
     if gap > 0.0 && m.ticks % 3 == 1 { m.read_gpu() }
@@ -114,9 +117,10 @@ priv fn Meter.read_cores(mut m: Meter) needs { vitals.win.Sys } {
     m.last_cores = next
 }
 
-priv fn Meter.read_apps(mut m: Meter, gap: f64, front: u64) needs { vitals.win.Sys } {
-    let .Some(got) = table(5, 1048576) else { return }
+priv fn Meter.read_apps(mut m: Meter, gap: f64, front: u64) -> bool needs { vitals.win.Sys } {
+    let .Some(got) = table(5, 1048576) else { return false }
     let procs = vitals.scan.processes(got.0, got.1)
+    if procs.is_empty() { return false }
     let span = gap * 10000000.0 * std.num.max(m.last_cores.len(), 1).to_f64()
     let apps = vitals.scan.apps(procs, m.last_busy, span)
     // Parts of Windows belong to the bottom layer of the vial, not to the list of apps.
@@ -152,6 +156,7 @@ priv fn Meter.read_apps(mut m: Meter, gap: f64, front: u64) needs { vitals.win.S
     m.system.clear()
     m.apps.clear()
     for a in move apps { if vitals.story.is_windows(a.exe) { m.system.push(move a) } else { m.apps.push(move a) } }
+    true
 }
 
 priv fn Meter.read_gpu(mut m: Meter) needs { vitals.win.Sys } {

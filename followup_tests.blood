@@ -1,0 +1,78 @@
+namespace vitals.tests
+
+fn before_close() -> vitals.meter.Meter {
+    let m = vitals.meter.Meter.new()
+    m.total = 1000 * 1048576
+    m.used = 920 * 1048576
+    m.current = true
+    m.apps.push(vitals.scan.App { exe: "editor", memory: 200 * 1048576 })
+    m
+}
+
+test "feedback reports actual system use once, after exit and two seconds of settling" {
+    let m = before_close()
+    let w = vitals.followup.Watch.new()
+    assert w.start("editor", m, 1).contains("Close requested")
+    m.uptime = 4000
+    assert w.poll(m).is_none()
+    m.apps.clear()
+    m.uptime = 5000
+    assert w.poll(m).is_none()
+    m.uptime = 6999
+    assert w.poll(m).is_none()
+    m.uptime = 7000
+    m.used = 780 * 1048576
+    assert w.poll(m) is .Some("App closed. Memory 92% to 78%.\n220 MB available now.")
+    assert w.poll(m).is_none()
+}
+
+test "a failed sample and a returning process restart the wait" {
+    let m = before_close()
+    let w = vitals.followup.Watch.new()
+    let _ = w.start("editor", m, 2)
+    m.apps.clear()
+    assert w.poll(m).is_none()
+    m.current = false
+    m.uptime = 2000
+    assert w.poll(m).is_none()
+    m.current = true
+    m.uptime = 3000
+    assert w.poll(m).is_none()
+    m.apps.push(vitals.scan.App { exe: "editor" })
+    m.uptime = 5000
+    assert w.poll(m).is_none()
+    m.apps.clear()
+    m.uptime = 6000
+    assert w.poll(m).is_none()
+    m.uptime = 8000
+    assert w.poll(m) is .Some("App closed. Memory still at 92%.\n80 MB available now.")
+}
+
+test "cancelling, failed posts, missing readings and open save dialogs cannot report success" {
+    let m = before_close()
+    let w = vitals.followup.Watch.new()
+    assert w.start("editor", m, 0).contains("Could not send")
+    m.current = false
+    assert w.start("editor", m, 1).contains("No memory reading")
+    m.current = true
+    let _ = w.start("editor", m, 1)
+    m.uptime = 30000
+    assert w.poll(m) is .Some("Could not confirm the app closed.")
+    let _ = w.start("editor", m, 1)
+    w.cancel()
+    m.apps.clear()
+    assert w.poll(m).is_none()
+    m.uptime = 60000
+    assert w.poll(m).is_none()
+}
+
+test "unrelated allocations can raise total memory after closing an app" {
+    let m = before_close()
+    let w = vitals.followup.Watch.new()
+    let _ = w.start("editor", m, 1)
+    m.apps.clear()
+    assert w.poll(m).is_none()
+    m.uptime = 3000
+    m.used = 960 * 1048576
+    assert w.poll(m) is .Some("App closed. Memory 92% to 96%.\n40 MB available now.")
+}

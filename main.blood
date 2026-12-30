@@ -81,6 +81,7 @@ priv fn run() -> u8 needs { vitals.win.Sys, vitals.win.Desk, vitals.win.Gdip } {
                     }
                     .Mini => set_mini(mut s, mut look, true)
                     .Copy => {
+                        look.watch.cancel()
                         look.note = if copy_picture(s, mut kit, meter, mut look) { "Picture copied. Paste it anywhere." } else { "Could not copy. Please try again." }
                         note_until = std.perf.now_ns() + SECOND * 4
                     }
@@ -88,8 +89,8 @@ priv fn run() -> u8 needs { vitals.win.Sys, vitals.win.Desk, vitals.win.Gdip } {
                     .Close => {
                         if look.armed {
                             if vitals.view.find(meter, look) is .Some(i) {
-                                let _ = close_windows(meter.apps[i], true)
-                                look.note = "Asked ${vitals.view.shown_name(meter, look, i)} to close."
+                                let sent = close_windows(meter.apps[i], true)
+                                look.note = look.watch.start(meter.apps[i].exe, meter, sent)
                                 note_until = std.perf.now_ns() + SECOND * 4
                             }
                             look.armed = false
@@ -129,6 +130,10 @@ priv fn run() -> u8 needs { vitals.win.Sys, vitals.win.Desk, vitals.win.Gdip } {
         let now = std.perf.now_ns()
         if now >= next_sample {
             meter.sample(front_pid())
+            if look.watch.poll(meter) is .Some(result) {
+                look.note = result
+                note_until = now + SECOND * 8
+            }
             suggest(mut meter)
             if follow_theme && vitals.meter.prefers_dark() != look.dark { flip_theme(mut look) }
             next_sample = now + SECOND
@@ -177,6 +182,7 @@ priv fn low(l: u64) -> i32 {
 }
 
 priv fn pick(mut look: vitals.view.Look, meter: vitals.meter.Meter, i: u64) needs { vitals.win.Desk } {
+    look.watch.cancel()
     look.armed = false
     look.note = ""
     look.picked = .Some(meter.apps[i].exe.clone())
@@ -215,8 +221,10 @@ priv fn close_windows(app: vitals.scan.App, ask: bool) -> u64 needs { vitals.win
         h = vitals.win.Desk.next_window(h, 2)
         seen += 1
     }
-    if ask { for w in found { let _ = vitals.win.Desk.post(w, 0x0010, 0, 0) } }
-    found.len()
+    if !ask { return found.len() }
+    let sent: u64 = 0
+    for w in found { if vitals.win.Desk.post(w, 0x0010, 0, 0) != 0 { sent += 1 } }
+    sent
 }
 
 priv fn open_window() -> Option<Stage> needs { vitals.win.Desk } {

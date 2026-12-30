@@ -74,6 +74,7 @@ pub struct Look {
     pub clean: bool = false
     pub c: Palette = Palette {}
     pub note: str = ""
+    pub watch: vitals.followup.Watch = vitals.followup.Watch.new()
     /// Eased copies of the readings, so the vial and numbers glide instead of jumping.
     pub cpu: f32 = 0.0
     pub memory: f32 = 0.0
@@ -344,7 +345,11 @@ priv fn list(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vi
 priv fn panel(mut k: vitals.paint.Kit, m: vitals.meter.Meter, l: Look) needs { vitals.win.Gdip } {
     k.line(LIST_X, PANEL_Y - 7.0, LIST_X + LIST_W, PANEL_Y - 7.0, 1.0, l.c.rule)
     if !l.note.is_empty() {
-        k.text(l.note, LIST_X, PANEL_Y + 4.0, LIST_W, 14.0, .Regular, l.c.ink, .Left)
+        let y = PANEL_Y + 4.0
+        for line in l.note.lines() {
+            k.text(line, LIST_X, y, LIST_W, 14.0, .Regular, l.c.ink, .Left)
+            y += 20.0
+        }
         return
     }
     if l.hover is .Rest {
